@@ -69,7 +69,7 @@ Global scope is appropriate: the validate gate fails open (harmless in any proje
 security_guard is a pure safety net.
 
 **Accepted cost of the global security_guard**: it blanket-denies *all* agent-issued recursive
-deletes (`rm -r/-rf/-fr`, `rmdir`, `find -delete`, `git clean -d`) in every project —
+deletes (`rm -r/-rf/-fr`, `rmdir -p`, `find -delete`, `git clean -d`) in every project —
 including routine `rm -rf node_modules`/`build`/`dist`. The friction falls on the agent, not
 the owner: the deny returns a reason, the agent asks, and the owner runs such deletes manually
 (e.g. `! rm -rf …`). This is intentional — recursive deletion is exactly the irreversible
