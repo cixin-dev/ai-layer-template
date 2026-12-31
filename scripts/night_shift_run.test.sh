@@ -105,12 +105,15 @@ cmd="$2"
 [ -n "${TIMELINE:-}" ]   && echo "claude cwd=$PWD args=$cmd" >> "$TIMELINE"
 [ -n "${ARGS_LOG:-}" ]   && printf '%s\n' "$@" > "$ARGS_LOG"
 [ -n "${FAKE_JSON:-}" ]  && printf '%s\n' "$FAKE_JSON"
+[ -n "${FAKE_WRITE:-}" ] && printf 'revised plan\n' > "$FAKE_WRITE"
 if [ "${SIM_MODE:-0}" = "1" ]; then
   : "${SIM_N:?}" "${SIM_SLUG:?}" "${SIM_ROOT:?}" "${SIM_STATE:?}"
   case "$cmd" in
     *"/plan "*)
+      # SIM_LOSE_REPLAN=1: a second /plan writes under another name.
+      [ "${SIM_LOSE_REPLAN:-0}" = "1" ] && [ -f "$SIM_ROOT/.agents/plans/$SIM_SLUG.plan.md" ] && SIM_SLUG=renamed
       mkdir -p "$SIM_ROOT/.agents/plans"
-      printf '| Issue | #%s |\n' "$SIM_N" > "$SIM_ROOT/.agents/plans/$SIM_SLUG.plan.md" ;;
+      printf '| Issue | #%s |\n' "$SIM_N" >> "$SIM_ROOT/.agents/plans/$SIM_SLUG.plan.md" ;;
     *"/implement "*)
       mkdir -p "$SIM_ROOT/.agents/reports"
       : > "$SIM_ROOT/.agents/reports/$SIM_SLUG-report.md" ;;
@@ -342,18 +345,6 @@ assert_contains "$log_ri" "cwd=$WT_RI"                                        "(
 assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST_RI" bash "$SCRIPT_DIR/loop_state.sh" get-phase 61)" \
           "implement" "(B-reimpl) retry-reimplement records phase=implement"
 
-# (B-replan) retry-replan → /plan 61 in cwd=worktree; phase=plan.
-R="$(mkrepo)"; git -C "$R" branch feat/61-foo
-WT_RP="$WORK/wt-b-replan"; git -C "$R" worktree add -q "$WT_RP" feat/61-foo
-ST_RP="$WORK/state-b-replan"; CLOG_RP="$WORK/clog-b-replan"; : > "$CLOG_RP"
-NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST_RP" CLAUDE_LOG="$CLOG_RP" \
-  bash "$RUN" dispatch retry-replan 61
-log_rp="$(cat "$CLOG_RP")"
-assert_contains "$log_rp" "args=/plan 61"  "(B-replan) retry-replan invokes /plan 61"
-assert_contains "$log_rp" "cwd=$WT_RP"    "(B-replan) retry-replan runs in the worktree"
-assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST_RP" bash "$SCRIPT_DIR/loop_state.sh" get-phase 61)" \
-          "plan" "(B-replan) retry-replan records phase=plan"
-
 # A retry fixture: a worktree on feat/61-foo with a committed plan and one red gate. Sets R WT ST PLAN.
 mkretry() {  # name
   R="$(mkrepo)"; WT="$WORK/wt-$1"; ST="$WORK/state-$1"; PLAN="$WT/.agents/plans/foo.plan.md"
@@ -365,6 +356,25 @@ mkretry() {  # name
   echo "E2E: FAIL — check-xyz exits 1" > "$ST/61.verdict"
 }
 phase_of() { NIGHT_SHIFT_STATE_DIR="$1" bash "$SCRIPT_DIR/loop_state.sh" get-phase 61; }
+
+# (B-replan) retry-replan → /plan 61 in the worktree, told the path /implement will read. The new
+# plan is committed on the branch, alone; phase=plan.
+mkretry b-replan; CLOG_RP="$WORK/clog-b-replan"; AL="$WORK/args-b-replan"; : > "$CLOG_RP"
+echo "half-done work" > "$WT/other.txt"; git -C "$WT" add other.txt
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" CLAUDE_LOG="$CLOG_RP" ARGS_LOG="$AL" FAKE_WRITE="$PLAN" \
+  bash "$RUN" dispatch retry-replan 61
+assert_contains "$(cat "$CLOG_RP")" "cwd=$WT args=/plan 61" "(B-replan) retry-replan invokes /plan 61 in the worktree"
+assert_contains "$(cat "$AL")" "$PLAN" "(B-replan) the session is given the path /implement will read"
+assert_contains "$(cat "$AL")" "check-xyz exits 1" "(B-replan) the session is given the failing check"
+assert_eq "$(phase_of "$ST")" "plan" "(B-replan) retry-replan records phase=plan"
+
+# (B-replan-lost) the session wrote its plan elsewhere: not recorded, so the gate still reads red.
+mkretry b-lost
+OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_WRITE="$WT/.agents/plans/renamed.plan.md" \
+  bash "$RUN" dispatch retry-replan 61 2>&1)"
+assert_eq "$(phase_of "$ST")" "validate" "(B-replan-lost) a renamed plan is not recorded as a re-plan"
+assert_contains "$OUT" "$PLAN" "(B-replan-lost) names the plan that did not change"
+assert_eq "$(git -C "$WT" rev-list --count HEAD)" "2" "(B-replan-lost) nothing committed"
 
 # (B-verdict) /validate's text is kept for the retry, and only a retry is given it.
 mkretry b-verdict; AL="$WORK/args-b-verdict"
@@ -575,6 +585,20 @@ OUT_CF2="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$STATE_CF" \
               bash "$RUN" run 61 2>&1)"
 assert_contains "$OUT_CF2" "done: #61" "(C-fail) second run → done (noop)"
 assert_eq "$(cat "$NLOG_CF" | grep -c 'notify')" "1" "(C-fail) no second notify on re-run"
+
+# (C-lost) a re-plan written under another name costs one attempt and no further session: the old
+# plan is not implemented again, the next step is the escalation.
+R="$(mkrepo)"; git -C "$R" branch feat/61-foo
+ST="$WORK/sim-c-lost"; mkdir -p "$ST"; TL="$WORK/tl-c-lost"; NL="$WORK/nlog-c-lost"; : > "$TL"; : > "$NL"
+RC=0
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-c-lost" FAKE_LABELS="ready-for-agent" \
+  SIM_STATE="$ST" TIMELINE="$TL" SIM_MODE=1 SIM_FAIL_VALIDATE=1 SIM_LOSE_REPLAN=1 SIM_N=61 SIM_SLUG=foo \
+  SIM_ROOT="$R" NOTIFY_LOG="$NL" NIGHT_SHIFT_NOTIFY="$BIN/notify" \
+  bash "$RUN" run 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC" "0" "(C-lost) drive → exit 0"
+assert_eq "$(sed -n 's/.*args=\/\([a-z]*\) .*/\1/p' "$TL" | tr '\n' ' ')" \
+          "plan implement validate implement validate plan " "(C-lost) no session after the lost re-plan"
+assert_eq "$(nlines "$NL")" "1" "(C-lost) one escalation"
 
 # =============================================================================
 # Slice V — spawner version floor: the binary the SCRIPT resolves, not the shell's alias

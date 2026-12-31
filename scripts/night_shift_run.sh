@@ -207,15 +207,32 @@ _retry_note() {  # N → the note, or "" on a first attempt
   tail -c 20000 "$(bash "$STORE" verdict-file "$1")" 2>/dev/null || true
 }
 
+_sum() { cksum < "$1" 2>/dev/null || true; }  # file → checksum ("" if missing)
+
 dispatch() {  # decision N
-  local decision="$1" n="$2" slug branch dir pp
+  local decision="$1" n="$2" slug branch dir pp before after
   slug="$(resolve_slug "$n")"
   branch=""; [ -n "$slug" ] && branch="feat/${n}-${slug}"
   case "$decision" in
-    run-plan|retry-replan)
-      # run-plan: clone root (no worktree yet); retry-replan: worktree (retries happen there).
+    run-plan)
+      claude_run "$(_artifact_root "$branch")" "/plan ${n}" "$n"
+      bash "$STORE" set-phase "$n" plan
+      ;;
+    retry-replan)
+      # In the worktree, onto the file the next /implement is given.
       dir="$(_artifact_root "$branch")"
-      claude_run "$dir" "/plan ${n}" "$n"
+      pp="$(_plan_path_in "$dir" "$slug")"
+      before="$(_sum "$pp")"
+      claude_run "$dir" "/plan ${n}" "$n" "$(_retry_note "$n")
+
+Write the new plan to this same file, because the next /implement is given its path: $pp"
+      after="$(_sum "$pp")"
+      # No new plan there → leave the phase at `validate`: the gate still reads red, so the decider
+      # counts a failed attempt instead of paying for another /implement of the old plan.
+      if [ -z "$after" ] || [ "$after" = "$before" ]; then
+        echo "re-plan: #$n wrote no new plan to $pp — counted as a failed attempt" >&2
+        return 0
+      fi
       bash "$STORE" set-phase "$n" plan
       ;;
     run-implement|retry-reimplement)
