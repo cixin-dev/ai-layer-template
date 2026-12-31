@@ -22,7 +22,7 @@ FETCH_MINUTES=0   # throttle off by default so every case fetches; case (3) flip
 
 assert_contains() {
   local output="$1" pattern="$2" msg="$3"
-  if ! printf '%s' "$output" | grep -qF -- "$pattern"; then
+  if ! grep -qF -- "$pattern" <<< "$output"; then
     echo "FAIL: $msg"
     echo "  expected to contain: $pattern"
     echo "  output: $output"
@@ -32,7 +32,7 @@ assert_contains() {
 
 assert_not_contains() {
   local output="$1" pattern="$2" msg="$3"
-  if printf '%s' "$output" | grep -qF -- "$pattern"; then
+  if grep -qF -- "$pattern" <<< "$output"; then
     echo "FAIL: $msg"
     echo "  expected NOT to contain: $pattern"
     echo "  output: $output"
@@ -256,6 +256,20 @@ run --strict
 assert_rc "$RC" 1 "test(16): user-invoked dependency --strict exits 1"
 assert_contains "$OUT" "skill dependency unreachable: $CLAUDE_HOME_DIR/skills/foo/SKILL.md calls the Skill tool with \"absent\"" "test(16): names the caller and the unreachable dependency"
 assert_contains "$OUT" "tell the user to run /absent" "test(16): tells the author the remedy"
+
+# --- (16b) user-invoked dependency with >64 KB frontmatter after the flag → still unreachable (#141) ---
+# Piping `awk` into `grep -qE` under pipefail lets grep quit on line 3 while awk still has >64 KB
+# to write → SIGPIPE (141) turns a real match into a miss (rc 0 instead of rc 1).
+{
+  printf -- '---\nname: absent\ndisable-model-invocation: true\n'
+  for i in $(seq -w 1 1200); do
+    printf 'extra_%s: %s\n' "$i" "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  done
+  printf -- '---\nbody\n'
+} > "$CLAUDE_HOME_DIR/skills/absent/SKILL.md"
+run --strict
+assert_rc "$RC" 1 "test(16b): user-invoked dependency with large frontmatter --strict exits 1"
+assert_contains "$OUT" "skill dependency unreachable: $CLAUDE_HOME_DIR/skills/foo/SKILL.md calls the Skill tool with \"absent\"" "test(16b): catches unreachable dependency without SIGPIPE miss"
 
 # --- (17) a command (not only a skill) that calls an unlinked skill is also a finding ---
 setup_fixture

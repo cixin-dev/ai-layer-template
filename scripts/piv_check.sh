@@ -62,9 +62,10 @@ fi
 # --- Check 1: plan file is the first commit on the branch ---
 first_commit=$(git rev-list --reverse "${base_ref}..HEAD" 2>/dev/null | head -1 || true)
 if [ -n "$first_commit" ]; then
-  # Capture to a variable first to avoid SIGPIPE/pipefail race with grep -q.
+  # Match via here-string (not a pipe): under pipefail, `grep -q` exits on the first
+  # match and SIGPIPEs an upstream `printf` that still has lines to write (#141).
   added_files=$(git diff-tree --no-commit-id -r --diff-filter=A --name-only "$first_commit" 2>/dev/null || true)
-  if ! printf '%s\n' "$added_files" | grep -qE "^\.agents/plans/[^/]+\.plan\.md$"; then
+  if ! grep -qE "^\.agents/plans/[^/]+\.plan\.md$" <<< "$added_files"; then
     fail "first commit on branch does not add a plan file (.agents/plans/*.plan.md)"
   fi
 fi

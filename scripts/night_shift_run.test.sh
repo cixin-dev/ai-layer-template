@@ -24,14 +24,14 @@ assert_eq() {  # $1 got  $2 want  $3 desc
 }
 
 assert_contains() {  # $1 haystack  $2 needle  $3 desc
-  if ! printf '%s' "$1" | grep -qF -- "$2"; then
+  if ! grep -qF -- "$2" <<< "$1"; then
     echo "FAIL: $3 (missing '$2')"
     FAILURES=$((FAILURES + 1))
   fi
 }
 
 assert_not_contains() {  # $1 haystack  $2 needle  $3 desc
-  if printf '%s' "$1" | grep -qF -- "$2"; then
+  if grep -qF -- "$2" <<< "$1"; then
     echo "FAIL: $3 (unexpected '$2')"
     FAILURES=$((FAILURES + 1))
   fi

@@ -37,7 +37,7 @@ assert_rc0() {  # $1 msg
   if [ "$RC" -ne 0 ]; then echo "FAIL: $1 (expected RC=0, got $RC)"; FAILURES=$((FAILURES + 1)); fi
 }
 assert_contains() {  # $1 text, $2 pattern, $3 msg
-  if ! printf '%s' "$1" | grep -qF -- "$2"; then echo "FAIL: $3"; FAILURES=$((FAILURES + 1)); fi
+  if ! grep -qF -- "$2" <<< "$1"; then echo "FAIL: $3"; FAILURES=$((FAILURES + 1)); fi
 }
 assert_lines() {  # $1 file, $2 expected count, $3 msg
   local n; n=$(wc -l < "$1" | tr -d ' ')

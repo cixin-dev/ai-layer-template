@@ -180,9 +180,11 @@ check_path_claude() {
 # (retroactive: skill-dep-closure). Plugin-namespaced names (`a:b`) are not user-scope
 # files and are skipped.
 _user_invoked() {  # SKILL.md → rc 0 when its frontmatter says disable-model-invocation: true
-  # awk must exit 0 on the closing fence: under pipefail its rc would become the function's.
-  awk 'NR==1 { if ($0 != "---") exit; next } /^---/ { exit } { print }' "$1" 2>/dev/null \
-    | grep -qE '^disable-model-invocation:[[:space:]]*true[[:space:]]*$'
+  # Capture frontmatter before matching: piping awk into `grep -q` under pipefail lets
+  # grep exit early and SIGPIPE awk when more frontmatter lines follow (#141).
+  local fm
+  fm="$(awk 'NR==1 { if ($0 != "---") exit; next } /^---/ { exit } { print }' "$1" 2>/dev/null)"
+  grep -qE '^disable-model-invocation:[[:space:]]*true[[:space:]]*$' <<< "$fm"
 }
 check_skill_deps() {
   local f dep target
