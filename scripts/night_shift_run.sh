@@ -155,8 +155,10 @@ _claude_path_ver() {  # → "<path> <version>" on stdout, or exit 5
   fi
   printf '%s %s\n' "$path" "$ver"
 }
-check_claude() {  # operator check: what the script will exec, and whether it clears the floor
+check_claude() {  # what the script will exec, whether it clears the floor, and whether it is signed in
   local pv; pv="$(_claude_path_ver)" || exit $?
+  "${pv% *}" auth status >/dev/null 2>&1 < /dev/null \
+    || { echo "night_shift_run.sh: ${pv% *} is not signed in — run '${pv% *} auth login' as this user" >&2; exit 5; }
   printf '%s (floor %s)\n' "$pv" "$CLAUDE_MIN"
 }
 # --- dispatch: perform exactly the action the decider chose ------------------
@@ -280,6 +282,7 @@ run() {
     echo "skip: not ready (#$n)"
     return 0
   fi
+  check_claude >/dev/null   # before the claim: a refusal here must not strand the Issue
   _claim "$n"
 
   local i

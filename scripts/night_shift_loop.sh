@@ -177,7 +177,7 @@ _spawner_refused() {
   _log "spawner: REFUSED — no dispatch until 'night_shift_run.sh check-claude' passes" >&2
   [ -f "$SPAWN_MARK" ] && return 0
   mkdir -p "$NIGHT_SHIFT_STATE_DIR" && : > "$SPAWN_MARK"
-  "$NOTIFY" fail "Night Shift spawner refused" "$ROOT: claude missing or below the floor — run night_shift_run.sh check-claude" || true
+  "$NOTIFY" fail "Night Shift spawner refused" "$ROOT: claude missing, below the floor or signed out — run night_shift_run.sh check-claude" || true
 }
 
 # --- subcommands -------------------------------------------------------------
@@ -219,8 +219,8 @@ drain() {
       fi
       return 0
     fi
-    # The executor checks its spawner only after claiming, so a bad binary would strand every
-    # ready Issue in turn. Ask first, while nothing is claimed.
+    # Ask before dispatching, so a bad or signed-out spawner ends the pass with one push per
+    # streak instead of failing on every ready Issue in turn.
     if ! "$RUN" check-claude >/dev/null; then
       _spawner_refused
       return 0

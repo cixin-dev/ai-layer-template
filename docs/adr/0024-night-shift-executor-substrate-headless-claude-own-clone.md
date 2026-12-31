@@ -71,7 +71,9 @@ executor needs no per-call `env -u` scrubbing.
   Probe B floor). A `~/.bashrc` alias is invisible to scripts and cron: on the operator host bare
   `claude` was a root-owned npm-global 1.0.8 while the alias ran 2.1.269, and §1's "headless
   `claude -p` works" had been verified in the interactive shell — a different context from the
-  executor's. `check-claude` is the operator check in the script's own context;
+  executor's. `check-claude` is the operator check in the script's own context. It also refuses
+  (rc 5) a `claude` that is signed out, and the executor runs it before claiming an Issue. It asks
+  `claude auth status`, which sees that a login or key exists, not that it works;
   `harness_freshness.sh` (e) names a PATH/local-install mismatch at every session start.
 
 ## Why this over the alternatives

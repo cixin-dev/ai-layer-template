@@ -22,7 +22,7 @@ task at a time), with a file + signal kill switch.
 Reuse the executor runbook §1 in full — all four preconditions apply:
 
 1. No `ANTHROPIC_API_KEY` shadowing the subscription.
-2. The spawner the *script* resolves clears the floor (`check-claude`), and headless `-p` works (subscription auth).
+2. The spawner the *script* resolves clears the floor and is signed in (`check-claude`), and headless `-p` works (subscription auth).
 3. `git push` dial graduated to `allow` by the **operator** by hand (agent can't self-modify).
 4. Dedicated clone on `main` (`NS_CLONE=~/night-shift/ai-layer-template`).
 
@@ -239,7 +239,7 @@ The loop idles (polling every `POLL_INTERVAL` seconds) when the queue is empty. 
 
 - **Stuck task** (executor left `in-progress`): one `Night Shift task stuck` push, then
   `select_issue` skips it. If the executor's rc is not 3 or 4, the pass also ends there, so a
-  dead login or usage limit strands one Issue per poll, not the whole queue. Un-stick by human
+  usage limit, or a login that dies mid-run, strands one Issue per poll, not the whole queue. Un-stick by human
   triage — fix the underlying issue, then `gh issue edit N --remove-label in-progress` to
   re-offer it.
 - **Escalated task** (carries the `ESCALATED` marker + no `in-progress`, no open PR): also
@@ -247,8 +247,8 @@ The loop idles (polling every `POLL_INTERVAL` seconds) when the queue is empty. 
   re-try after human intervention.
 - **Runaway cap** (executor exited rc 3): same as stuck, logged and pushed as `capped` — Issue
   keeps `in-progress`, loop skips it indefinitely.
-- **Spawner refused** (`spawner: REFUSED` in the log, one push per streak): `claude` is missing
-  or below the floor. Nothing is claimed; the next tick after `check-claude` passes resumes.
+- **Spawner refused** (`spawner: REFUSED` in the log, one push per streak): `claude` is missing,
+  below the floor or signed out. Nothing is claimed; the next tick after `check-claude` passes resumes.
 - **Sync refused** (`sync: REFUSED` in the log, one push per streak): the whole queue waits —
   a clone that cannot fast-forward `main` never dispatches (§4 Self-sync). Put the clone back on
   a clean `main` that fast-forwards; the next tick syncs and resumes.

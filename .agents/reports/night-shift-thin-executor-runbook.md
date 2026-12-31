@@ -33,7 +33,7 @@ Grounding — the live clone's `drain`, zero credit (fake `gh`/executor; re-run 
 ```bash
 T=$(mktemp -d); touch "$T/stop"
 NIGHT_SHIFT_STATE_DIR="$T" NIGHT_SHIFT_GH=true NIGHT_SHIFT_RUN=false bash ~/night-shift/ai-layer-template/scripts/night_shift_loop.sh drain; echo "rc $?"
-# → observed: kill switch: /tmp/tmp.…/stop present — stopping, rc 0  ✓
+# → observed: <timestamp> kill switch: /tmp/tmp.…/stop present — stopping, rc 0  ✓
 rm "$T/stop"   # known-bad: no stop file → drain polls instead (empty fake queue)
 NIGHT_SHIFT_STATE_DIR="$T" NIGHT_SHIFT_GH=true NIGHT_SHIFT_RUN=false bash ~/night-shift/ai-layer-template/scripts/night_shift_loop.sh drain; echo "rc $?"
 # → observed: (no kill-switch line — it polled the empty fake queue), rc 0  ✓  — rc 0, not 127: it ran
@@ -47,14 +47,17 @@ NIGHT_SHIFT_STATE_DIR="$T" NIGHT_SHIFT_GH=true NIGHT_SHIFT_RUN=false bash ~/nigh
 # (a) No API key may shadow the claude.ai subscription (ADR-0024).
 env | grep -i anthropic            # expect EMPTY. If set, unset + remove from ~/.bashrc.
 
-# (b0) The spawner the SCRIPT will exec clears the version floor — resolved the way
+# (b0) The spawner the SCRIPT will exec clears the version floor and is signed in — resolved the way
 #      night_shift_run.sh resolves it, never via your shell alias (aliases are invisible to
 #      scripts and cron; a bare-PATH `claude` once resolved to a stale npm-global 1.0.8 here).
 bash scripts/night_shift_run.sh check-claude      # expect: <path> 2.1.x (floor 2.1.83), exit 0
-# → observed: /home/cixinit/.local/bin/claude 2.1.280 (floor 2.1.83), rc 0  ✓
+# → observed: /home/cixinit/.local/bin/claude 2.1.358 (floor 2.1.83), rc 0  ✓
 # known-bad (a floor no install clears — exercises the refusal whatever this host has installed):
 NIGHT_SHIFT_CLAUDE_MIN=99.0.0 bash scripts/night_shift_run.sh check-claude
-# → observed: night_shift_run.sh: claude at /home/cixinit/.local/bin/claude is 2.1.280, below floor 99.0.0 — …, rc 5  ✓
+# → observed: night_shift_run.sh: claude at /home/cixinit/.local/bin/claude is 2.1.358, below floor 99.0.0 — …, rc 5  ✓
+# known-bad (signed out — an empty config folder; needs (a), because an API key counts as signed in):
+CLAUDE_CONFIG_DIR=$(mktemp -d) bash scripts/night_shift_run.sh check-claude
+# → observed: night_shift_run.sh: /home/cixinit/.local/bin/claude is not signed in — run '… auth login' as this user, rc 5  ✓
 
 # (b) Subscription auth actually works headless — through the path (b0) printed, never bare `claude`.
 CLAUDE_BIN=$(bash scripts/night_shift_run.sh check-claude | cut -d' ' -f1)   # the (b0) path; reused in §3
