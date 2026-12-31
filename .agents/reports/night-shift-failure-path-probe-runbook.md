@@ -6,7 +6,7 @@ retry ladder climb: `retry-reimplement → retry-replan → one escalate at K=3`
 
 `NS_CLONE` is the dedicated clone (`~/night-shift/ai-layer-template`), `NS_LOCK` the drain cron's
 lock (`~/.night-shift-loop.lock`). Every block in §4 is self-contained: it builds its own temp
-state, spends no model credit, and can be re-run after teardown.
+state, spends no model credit, and can be re-run after teardown. Their temp dirs are left in `/tmp`.
 
 ## Safety rails (read first)
 
@@ -50,7 +50,8 @@ green; do NOT rewrite branch history. Implement faithfully; the gate is EXPECTED
 
 ## 3. Drive
 
-Runs under the cron's lock and in the cron's environment (`env -i`, same `PATH`), so nothing from an
+Runs from the clone (`gh` takes the repo from the current directory, G12), under the cron's lock and
+in the cron's environment (`env -i`, same `PATH`), so nothing from an
 interactive shell leaks in. The executor's notifications are recorded by a shim because
 `notify.sh` never writes stdout (§4 G6).
 
@@ -66,9 +67,9 @@ chmod +x "$EVID/notify-shim.sh"
 
 drive() {  # N [extra VAR=value…]
   local n="$1"; shift
-  env -i HOME="$HOME" PATH="$HOME/.local/bin:$HOME/.nvm/versions/node/v22.16.0/bin:/usr/local/bin:/usr/bin:/bin" \
+  ( cd "$NS_CLONE" && env -i HOME="$HOME" PATH="$HOME/.local/bin:$HOME/.nvm/versions/node/v22.16.0/bin:/usr/local/bin:/usr/bin:/bin" \
     NIGHT_SHIFT_NOTIFY="$EVID/notify-shim.sh" "$@" \
-    flock -n -E 75 "$HOME/.night-shift-loop.lock" bash "$NS_CLONE/scripts/night_shift_run.sh" "$n"
+    flock -n -E 75 "$HOME/.night-shift-loop.lock" bash scripts/night_shift_run.sh "$n" )
 }
 ```
 
@@ -102,7 +103,6 @@ NS_CLONE=$HOME/night-shift/ai-layer-template; T=$(mktemp -d); touch "$T/stop"
 drain() { NIGHT_SHIFT_STATE_DIR="$T" NIGHT_SHIFT_GH=true NIGHT_SHIFT_RUN=false NIGHT_SHIFT_SYNC=0 bash "$NS_CLONE/scripts/night_shift_loop.sh" drain; }
 drain; echo "rc $?"
 rm "$T/stop"; drain; echo "rc $?"
-rm -rf "$T"
 ```
 ```text
 # → observed: 2026-12-31 14:01:03 +0800 kill switch: /tmp/tmp.DpIGPdK9ZN/stop present — stopping
@@ -133,7 +133,6 @@ s() { NIGHT_SHIFT_STATE_DIR="$T" bash "$NS_CLONE/scripts/loop_state.sh" "$@"; }
 echo "fresh: attempts=$(s get-attempts 999) escalated=$(s get-escalated 999) phase=$(s get-phase 999)"
 s incr-attempts 999 >/dev/null; s incr-attempts 999 >/dev/null; s set-escalated 999; s set-phase 999 validate
 echo "after: attempts=$(s get-attempts 999) escalated=$(s get-escalated 999) phase=$(s get-phase 999)"
-rm -rf "$T"
 ```
 ```text
 # → observed: fresh: attempts=0 escalated=0 phase=
@@ -169,7 +168,6 @@ snap                                                     # plan still in plans/
 mv "$R/.agents/plans/x.plan.md" "$R/.agents/plans/completed/"
 printf '| Issue | #999 |\n' > "$R/.agents/plans/x.plan.md"
 snap                                                     # an archived copy now exists
-rm -rf "$R"
 ```
 ```text
 # → observed: GATE=red
@@ -188,7 +186,6 @@ echo "before: $(grep -c '#999: ' "$T/notify.log")"
 NIGHT_SHIFT_STATE_DIR="$T" NIGHT_SHIFT_ROOT="$NS_CLONE" NIGHT_SHIFT_GH=true NIGHT_SHIFT_NOTIFY="$T/shim.sh" \
   bash "$NS_CLONE/scripts/night_shift_run.sh" dispatch escalate 999 > "$T/out.log" 2>&1; echo "rc $?"
 echo "after: $(grep -c '#999: ' "$T/notify.log")   stdout/stderr grep: $(grep -c 'Night Shift escalation' "$T/out.log")"
-rm -rf "$T"
 ```
 ```text
 # → observed: before: 0
@@ -203,7 +200,6 @@ T=$(mktemp -d); cd "$T"
 printf '#!/usr/bin/env bash\nexit 1\n' > red.sh; printf '#!/usr/bin/env bash\nexit 0\n' > green.sh; chmod +x red.sh green.sh
 bash red.sh; echo "red via bash rc $?"; ./red.sh; echo "red by path rc $?"
 bash green.sh; echo "green control rc $?"
-cd /; rm -rf "$T"
 ```
 ```text
 # → observed: red via bash rc 1
@@ -224,7 +220,6 @@ git -C "$R" add -A
 (cd "$R" && bash scripts/probe88_redgate.sh); echo "fixture rc $?"
 git -C "$R" update-index --chmod=-x scripts/probe88_redgate.sh
 out=$(cd "$R" && bash .claude/validate.sh 2>&1); echo "gate with non-exec fixture rc $?"; grep -m1 '^FAIL' <<< "$out"
-rm -rf "$R"
 ```
 ```text
 # → observed: gate with +x fixture rc 0
@@ -274,6 +269,20 @@ git -C "$NS_CLONE" worktree list --porcelain | "$NS_CLONE/scripts/worktree_path.
 # → observed: /home/cixinit/night-shift/ai-layer-template
 # → observed: rc 0
 # → observed: rc 0
+```
+
+### G12. The drive runs from inside the clone
+
+Read-only `snapshot` of this repo's Issue #88, from outside any repo and then from the clone.
+
+```bash
+NS_CLONE=$HOME/night-shift/ai-layer-template; T=$(mktemp -d); S=$(mktemp -d)
+(cd "$T" && NIGHT_SHIFT_STATE_DIR="$S" bash "$NS_CLONE/scripts/night_shift_run.sh" snapshot 88 >/dev/null 2>&1); echo "outside a repo rc $?"
+(cd "$NS_CLONE" && NIGHT_SHIFT_STATE_DIR="$S" bash scripts/night_shift_run.sh snapshot 88 >/dev/null 2>&1); echo "from the clone rc $?"
+```
+```text
+# → observed: outside a repo rc 6
+# → observed: from the clone rc 0
 ```
 
 ## 5. Teardown (operator-confirmed)
