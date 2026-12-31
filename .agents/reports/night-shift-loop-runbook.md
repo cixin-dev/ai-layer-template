@@ -174,6 +174,48 @@ OUT2="$(NIGHT_SHIFT_SYNC=0 NIGHT_SHIFT_GH="$PROBEDIR/gh-empty" NIGHT_SHIFT_RUN="
 # → observed: rc=0, output contains "reached MAX_POLLS=1" (not "kill switch")  ✓
 ```
 
+**Grounding evidence — immediate stop, and §9's `pgrep` check** (real loop, fake executor, zero
+credit; uses `$PROBEDIR` from §3):
+
+```bash
+# A slow fake executor marks start and finish, so a phase that outlives the signal shows up.
+cat > "$PROBEDIR/run-slow" << 'EOF'
+#!/usr/bin/env bash
+case "$1" in snapshot) printf 'PR_OPEN=0\nESCALATED=0\n'; exit 0 ;; check-claude) exit 0 ;; esac
+echo started >> "$MARK"; sleep 5; echo finished >> "$MARK"
+EOF
+chmod +x "$PROBEDIR/run-slow"
+
+stop_probe() {  # loop|drain group|pid — signal it mid-phase, then report what survived
+  local p rc=0 before after; export MARK="$PROBEDIR/mark-$1-$2"; : > "$MARK"
+  set -m        # its own process group, as an interactive shell or cron gives it
+  NIGHT_SHIFT_SYNC=0 NIGHT_SHIFT_NOTIFY=true NIGHT_SHIFT_SLEEP=true NIGHT_SHIFT_MAX_POLLS=1 \
+    NIGHT_SHIFT_GH="$PROBEDIR/gh-good" NIGHT_SHIFT_RUN="$PROBEDIR/run-slow" \
+    NIGHT_SHIFT_STATE_DIR="$(mktemp -d)" bash scripts/night_shift_loop.sh "$1" >/dev/null 2>&1 &
+  p=$!; set +m; sleep 2
+  before="$(pgrep -af 'night_shift_loop|claude -p' | grep -c "^$p ")"
+  case "$2" in
+    group) kill -TERM -- "-$(ps -o pgid= -p "$p" | tr -d ' ')" ;;
+    pid)   kill -TERM "$p" ;;
+  esac
+  wait "$p" 2>/dev/null || rc=$?; sleep 5
+  after="$(pgrep -af 'night_shift_loop|claude -p' | grep -c "^$p ")"
+  echo "$1 $2: rc=$rc phase=$(paste -sd, "$MARK") pgrep=$before->$after"
+}
+
+# known-good: signal the group → the phase never finishes
+stop_probe loop group
+# → observed: loop group: rc=0 phase=started pgrep=1->0  ✓
+stop_probe drain group
+# → observed: drain group: rc=143 phase=started pgrep=1->0  ✓
+
+# known-bad: signal the pid alone → the phase runs on to the end
+stop_probe loop pid
+# → observed: loop pid: rc=0 phase=started,finished pgrep=1->0  ✓
+stop_probe drain pid
+# → observed: drain pid: rc=143 phase=started,finished pgrep=1->0  ✓
+```
+
 ---
 
 ## 6. Observe
@@ -242,5 +284,5 @@ The dedicated clone can stay for reuse. When done for a session:
 
 1. Engage the kill switch: `touch "$NS_CLONE/.night-shift/stop"`
 2. Wait for any in-flight task to finish (or signal the process group, §5 Immediate stop).
-3. Confirm stopped: `pgrep -af 'night_shift_loop|claude -p'` should be empty.
+3. Confirm stopped: `pgrep -af 'night_shift_loop|claude -p'` should be empty (grounded in §5).
 4. Optionally clear the stop file for next session: `rm "$NS_CLONE/.night-shift/stop"`
