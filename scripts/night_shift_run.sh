@@ -28,6 +28,7 @@
 #   NIGHT_SHIFT_TRIGGER_LABEL (default: ready-for-agent) the trigger label; #63 decided it stays `ready-for-agent` — ADR-0025
 #   NIGHT_SHIFT_CLAIM_LABEL   (default: in-progress)     claim label
 #   NIGHT_SHIFT_MAX_ITERS     (default: 3*K+6 = 15)      runaway safety cap; K = NIGHT_SHIFT_MAX_ATTEMPTS
+#   NIGHT_SHIFT_LIMIT_WAIT    (default: 1800)            seconds the loop waits after a usage limit
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -54,6 +55,8 @@ STORE="$SCRIPT_DIR/loop_state.sh"
 # State store shared with loop_state.sh; pin it to the clone root so every phase
 # writes to one place regardless of the dispatch cwd.
 export NIGHT_SHIFT_STATE_DIR="${NIGHT_SHIFT_STATE_DIR:-$ROOT/.night-shift}"
+LIMIT_WAIT="${NIGHT_SHIFT_LIMIT_WAIT:-1800}"
+LIMIT_MARK="$NIGHT_SHIFT_STATE_DIR/usage-limit"   # epoch before which the loop starts no session
 
 # --- gh helpers --------------------------------------------------------------
 # A read that fails is "unknown" (exit 6), never "no label" or "no PR": read as "no PR", a
@@ -187,8 +190,30 @@ claude_run() {  # dir cmd N [note for the session]
     echo "blocked: #$3 at ${2%% *} — $why" >&2
     "$GH" issue comment "$3" --body "Night Shift stopped at ${2%% *}: $why" >/dev/null \
       || echo "blocked: the reason could not be posted on #$3" >&2
+  elif [ "$rc" -ne 0 ] && _is_usage_limit "$out"; then
+    rc=8
+    _usage_limited "$3" "$out"
+  else
+    rm -f "$LIMIT_MARK"
   fi
   return "$rc"
+}
+
+# `api_error` is what claude 2.1.358 prints but is not documented; the message is. A temporary 429 has
+# neither, and stays an ordinary failure.
+_is_usage_limit() {  # json
+  jq -e '.is_error == true and (.api_error == "usage_limit_reached"
+         or ((.result // "") | test("^You.ve hit your .*limit")))' <<< "$1" >/dev/null 2>&1
+}
+# Nothing is wrong with the Issue, so drop the claim: the loop picks it up again, at the same phase,
+# after a fixed wait. Fixed, because a spend limit can come without a reset time, and a try that is too
+# early costs nothing. Push once per limit: a session that spent nothing hit the one already pushed.
+_usage_limited() {  # N json
+  if [ ! -f "$LIMIT_MARK" ] || jq -e '(.total_cost_usd // 0) > 0' <<< "$2" >/dev/null 2>&1; then
+    "$NOTIFY" fail "Night Shift usage limit" "#$1: $(jq -r '.result' <<< "$2" | head -n 1) — back in the queue, retried every $((LIMIT_WAIT / 60)) min" || true
+  fi
+  echo $(( $(date +%s) + LIMIT_WAIT )) > "$LIMIT_MARK"
+  _release "$1"
 }
 
 # The one way out for a phase that cannot be finished: nobody answers a headless session. The last

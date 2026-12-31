@@ -621,6 +621,41 @@ assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" get-at
 assert_eq "$(sed -n 's/.*args=\/\([a-z]*\) .*/\1/p' "$TL" | tr '\n' ' ')" "implement implement implement " "(C8) the same retry each time"
 assert_eq "$(cat "$NL")" "" "(C8) not escalated"
 
+# limit_run JSON [VAR=val…] — one drive of the fixture into a session that fails with JSON. Sets RC.
+limit_run() {
+  local json="$1"; shift; RC=0
+  env NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_LABELS="ready-for-agent" SIM_STATE="$SIM" \
+    NOTIFY_LOG="$NL" NIGHT_SHIFT_NOTIFY="$BIN/notify" FAKE_RC=1 FAKE_JSON="$json" "$@" \
+    bash "$RUN" run 61 >/dev/null 2>&1 || RC=$?
+}
+is_there() { [ -e "$1" ] && echo yes || echo no; }
+
+# (C9) usage limit → rc 8, claim released, same phase, a time to wait for, and one push per limit.
+# The JSON is what claude 2.1.358 printed against a fake API that answered with a real limit's headers.
+mkretry c9; mkdir -p "$WT/.agents/reports"; : > "$WT/.agents/reports/foo-report.md"
+NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" set-phase 61 implement
+SIM="$WORK/sim-c9"; mkdir -p "$SIM"; NL="$WORK/nlog-c9"; : > "$NL"
+LIMIT='{"is_error":true,"api_error_status":429,"api_error":"usage_limit_reached","total_cost_usd":0,"result":"You'"'"'ve hit your session limit · resets 12am (Asia/Taipei)"}'
+limit_run "$LIMIT" NIGHT_SHIFT_LIMIT_WAIT=600
+assert_eq "$RC $(phase_of "$ST")" "8 implement" "(C9) usage limit → exit 8, phase not recorded"
+assert_eq "$(is_there "$SIM/claimed")" "no" "(C9) claim released"
+left=$(( $(cat "$ST/usage-limit" 2>/dev/null || echo 0) - $(date +%s) ))
+[ "$left" -gt 500 ] && [ "$left" -le 600 ] && wait_ok=yes || wait_ok="no ($left)"
+assert_eq "$wait_ok" "yes" "(C9) next try is NIGHT_SHIFT_LIMIT_WAIT away"
+assert_contains "$(cat "$NL")" "resets 12am" "(C9) the push says which limit"
+limit_run "$LIMIT"
+assert_eq "$RC $(nlines "$NL")" "8 1" "(C9) the same limit again → no second push"
+limit_run "${LIMIT/\"total_cost_usd\":0/\"total_cost_usd\":1.5}"
+assert_eq "$RC $(nlines "$NL")" "8 2" "(C9) a session that got work done first hit a new limit → pushed"
+limit_run "${LIMIT/\"api_error\":\"usage_limit_reached\",/}"
+assert_eq "$RC" "8" "(C9) recognised by the documented message alone"
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" bash "$RUN" dispatch run-validate 61 >/dev/null 2>&1
+assert_eq "$(is_there "$ST/usage-limit")" "no" "(C9) a finished session ends the limit"
+# known-bad: a temporary 429 is not a usage limit → an ordinary failure, claim kept
+NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" set-phase 61 implement
+limit_run '{"is_error":true,"api_error_status":429,"total_cost_usd":0,"result":"API Error: Server is temporarily limiting requests (not your usage limit)"}'
+assert_eq "$RC $(is_there "$SIM/claimed") $(is_there "$ST/usage-limit")" "1 yes no" "(C9) temporary 429 → rc 1, claimed, no wait"
+
 # (C-fail) full failure-path drive: red gate → retry ladder → escalation → terminal no-op.
 # Validate never greens (SIM_FAIL_VALIDATE=1): plan+impl+val → red×1 (reimpl) →
 # val → red×2 (replan) → impl+val → red×3 (escalate) → noop. Second run is pure noop.
