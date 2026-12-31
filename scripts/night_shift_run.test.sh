@@ -97,6 +97,8 @@ cat > "$BIN/claude" << 'EOF'
 #!/usr/bin/env bash
 # `--version` answers the spawner floor check (FAKE_CLAUDE_VERSION, default 2.1.269).
 if [ "${1:-}" = "--version" ]; then echo "${FAKE_CLAUDE_VERSION:-2.1.269} (Claude Code)"; exit 0; fi
+# `auth status` answers the sign-in check (FAKE_AUTH_RC, default signed in).
+if [ "${1:-}" = "auth" ]; then exit "${FAKE_AUTH_RC:-0}"; fi
 # claude_run invokes `claude -p "<slash command>"`, so the command is $2.
 cmd="$2"
 [ -n "${CLAUDE_LOG:-}" ] && echo "claude cwd=$PWD args=$cmd" >> "$CLAUDE_LOG"
@@ -588,6 +590,16 @@ assert_contains "$out" "$H/.claude/local/claude 2.1.269" "(V5) default prefers t
 RC=0; out="$(env -u NIGHT_SHIFT_CLAUDE HOME="$WORK/home-empty" PATH="$BIN:$PATH" bash "$RUN" check-claude 2>&1)" || RC=$?
 assert_eq "$RC" 0 "(V6) PATH fallback rc 0"
 assert_contains "$out" "$BIN/claude 2.1.269" "(V6) falls back to the PATH claude"
+
+# (V7) signed out → rc 5 naming the remedy, and run() refuses before it claims.
+RC=0; err="$(FAKE_AUTH_RC=1 bash "$RUN" check-claude 2>&1)" || RC=$?
+assert_eq "$RC" 5 "(V7) signed-out spawner exits 5"
+assert_contains "$err" "auth login" "(V7) names the remedy"
+R="$(mktemp -d "$WORK/v7.XXXXXX")"; TL="$WORK/tl-v7"; : > "$TL"
+RC=0; FAKE_AUTH_RC=1 NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-v7" FAKE_LABELS="ready-for-agent" \
+  TIMELINE="$TL" bash "$RUN" run 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC" 5 "(V7) run exits 5 when signed out"
+assert_not_contains "$(cat "$TL")" "issue edit" "(V7) nothing claimed"
 
 # --- summary -----------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then
