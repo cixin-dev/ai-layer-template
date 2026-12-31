@@ -79,11 +79,23 @@ assert_deny '{"tool_name":"Bash","tool_input":{"command":"git --no-pager push or
 # --- DENY preserved: existing cases still exit 2 under the new mechanism ---
 assert_deny '{"tool_name":"Read","tool_input":{"file_path":".env"}}'                          "deny: real .env file"
 assert_deny '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}'                    "deny: recursive delete"
+# rmdir -p removes the whole ancestor chain — every spelling of the option stays denied
+assert_deny '{"tool_name":"Bash","tool_input":{"command":"rmdir -p a/b/c"}}' "deny: rmdir -p"
+assert_deny '{"tool_name":"Bash","tool_input":{"command":"rmdir -vp a/b"}}' "deny: rmdir -vp (bundled)"
+assert_deny '{"tool_name":"Bash","tool_input":{"command":"rmdir --parents a/b"}}' "deny: rmdir --parents"
+assert_deny '{"tool_name":"Bash","tool_input":{"command":"rmdir a/b -p"}}' "deny: rmdir with -p last"
+assert_deny '{"tool_name":"Bash","tool_input":{"command":"rmdir \"-p\" a/b"}}' "deny: rmdir with -p quoted"
 
 # --- ALLOW: benign forms (RC=0, stderr empty) ---
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"curl -o file https://x"}}'         "allow: curl -o file"
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"cat sums | shasum -c"}}'           "allow: | shasum -c"
 assert_allow '{"tool_name":"Read","tool_input":{"file_path":".env.example"}}'                 "allow: .env.example"
+# Plain rmdir only removes an empty folder. A `-…p` inside a path or a long option is not `-p`.
+assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir foo"}}' "allow: rmdir foo"
+assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir ../ai-layer-template-chore"}}' "allow: rmdir path containing -temp"
+assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir ../my-project/empty"}}' "allow: rmdir path containing -p"
+assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir --ignore-fail-on-non-empty ../my-project"}}' "allow: rmdir --ignore-fail-on-non-empty"
+assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir \"$(dirname ../ai-layer-template-chore/x)\" 2>/dev/null || echo kept"}}' "allow: the /clean-worktree step 4a line"
 
 # --- ALLOW: benign git push — feature pushes, safe lease family, lookalikes (RC=0) ---
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"git push origin feature"}}'        "allow: push origin feature"

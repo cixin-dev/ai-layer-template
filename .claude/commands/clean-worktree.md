@@ -103,6 +103,11 @@ the main repo as the working directory.
     - STOP and report: "Worktree has untracked/modified files (listed above). Re-run with
       `--discard` to force-remove them, or save them first."
     - Only use `--force` if `--discard` is present in `$ARGUMENTS`.
+
+    Once it is removed, and only if `{branch}` contains a `/`, clear the folder that held it:
+    `rmdir "$(dirname {path})" 2>/dev/null || echo "parent folder not empty — kept"`.
+    Plain `rmdir` only deletes an empty folder, so other worktrees and repos are safe. Never use
+    `rmdir -p` or `rm -r` here.
 4b. `git branch -D {branch}` — `-D` (force-delete) is required because squash-merge does not
    create a merge commit on the feature branch; `-d` would fail with "not fully merged".
 5. `git worktree prune` — clean up any stale worktree references.

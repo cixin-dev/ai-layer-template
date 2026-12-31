@@ -4,7 +4,7 @@ PreToolUse security guard hook.
 
 Denies:
   - Reading or writing real .env files (but not .env.example, .env.template, etc.)
-  - Recursive deletes (rm -r/-rf/-fr, rmdir, find -delete, git clean -d)
+  - Recursive deletes (rm -r/-rf/-fr, rmdir -p, find -delete, git clean -d)
   - Untrusted opaque code execution — code that isn't literal in the command, so no
     human sees what will run when it is authored: pipe-to-shell (curl … | sh, wget …
     | bash, bare … | sh) and command substitution (sh -c "$(…)" / backtick / eval).
@@ -79,7 +79,7 @@ def check_env_file(tool_name: str, tool_input: dict) -> str | None:
 
 RECURSIVE_DELETE_PATTERNS = [
     r"\brm\s+(-\S*[rR]\S*|-\S*[fF]\S*[rR]\S*)\s",   # rm -r, rm -rf, rm -fr, rm -Rf, etc.
-    r"\brmdir\b.*-[a-zA-Z]*p",                         # rmdir -p removes the ancestor chain
+    r"\brmdir\b.*[\s\"'](-[a-zA-Z]*p|--p)",            # rmdir -p/--parents removes the ancestor chain
     r"\bfind\b.*\s--?delete\b",                        # find -delete / find --delete
     r"\bgit\s+clean\b.*\s-[a-zA-Z]*d",                 # git clean -d, git clean -fd, etc.
 ]
