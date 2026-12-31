@@ -55,15 +55,19 @@ STORE="$SCRIPT_DIR/loop_state.sh"
 export NIGHT_SHIFT_STATE_DIR="${NIGHT_SHIFT_STATE_DIR:-$ROOT/.night-shift}"
 
 # --- gh helpers --------------------------------------------------------------
-_labels() {  # N → newline-separated label names
-  "$GH" issue view "$1" --json labels --jq '.labels[].name' 2>/dev/null || true
+# A read that fails is "unknown" (exit 6), never "no label" or "no PR": read as "no PR", a
+# finished task would get another paid /validate.
+_gh_read() {  # gh args… → stdout, or exit 6
+  "$GH" "$@" || { echo "night_shift_run.sh: 'gh $1 $2' failed — GitHub state unknown, nothing dispatched" >&2; exit 6; }
 }
 _has_label() {  # N label → exit 0 if present
-  _labels "$1" | grep -Fxq -- "$2"
+  local labels
+  labels="$(_gh_read issue view "$1" --json labels --jq '.labels[].name')" || exit 6
+  grep -Fxq -- "$2" <<< "$labels"
 }
 _pr_open() {  # branch → exit 0 if an open PR exists for the branch
   local out
-  out="$("$GH" pr list --head "$1" --state open --json number 2>/dev/null || true)"
+  out="$(_gh_read pr list --head "$1" --state open --json number)" || exit 6
   [ -n "$out" ] && [ "$out" != "[]" ]
 }
 
@@ -120,7 +124,8 @@ gather_snapshot() {  # N → KEY=value lines
        || [ -f "$root/.agents/plans/completed/${slug}.plan.md" ]; then
       plan_present=1
     fi
-    [ -f "$root/.agents/reports/${slug}-report.md" ] && report_present=1
+    # After a re-plan the report still describes the old plan: /implement has to run first.
+    [ "$phase" != "plan" ] && [ -f "$root/.agents/reports/${slug}-report.md" ] && report_present=1
     if [ -f "$root/.agents/plans/completed/${slug}.plan.md" ]; then
       gate=green
     elif [ "$phase" = "validate" ] && [ "$report_present" = "1" ] && [ "$escalated" != "1" ]; then
@@ -158,9 +163,25 @@ check_claude() {  # operator check: what the script will exec, and whether it cl
 # Blocking. The return of each phase IS the phase-complete event. Each phase runs
 # in a fresh `claude -p` session (stdin /dev/null avoids the interactive wait).
 # The executor adds NO push/PR/notify of its own — /validate Phase 5 owns those.
-claude_run() {  # dir cmd
+claude_run() {  # dir cmd N
   _claude_path_ver >/dev/null
-  ( cd "$1" && "$CLAUDE" -p "$2" < /dev/null )
+  local out rc=0 t0=$SECONDS
+  local args=(-p "$2" --output-format json)
+  out="$(cd "$1" && "$CLAUDE" "${args[@]}" < /dev/null)" || rc=$?
+  jq -r '.earlier_results[]?, .result // empty' <<< "$out" 2>/dev/null || printf '%s\n' "$out"
+  _log_usage "$3" "${2%% *}" "$rc" "$((SECONDS - t0))" "$out"
+  return "$rc"
+}
+
+# One line per session: phase, time, cost, tokens. `modelUsage` counts sub-agents; `usage` does not.
+_log_usage() {  # N phase rc seconds json
+  local json="$5"; [ -n "$json" ] || json='{}'
+  mkdir -p "$NIGHT_SHIFT_STATE_DIR"
+  jq -c --arg n "$1" --arg phase "$2" --argjson rc "$3" --argjson s "$4" \
+    '{at: (now | todate), issue: $n, phase: $phase, rc: $rc, seconds: $s, is_error,
+      turns: .num_turns, cost_usd: .total_cost_usd, models: .modelUsage, session_id}' \
+    <<< "$json" >> "$NIGHT_SHIFT_STATE_DIR/usage.jsonl" 2>/dev/null \
+    || echo "usage: no record for #$1 $2 (jq missing, or the output was not JSON)" >&2
 }
 
 # The plan path inside a checkout, preferring the archived copy once it exists
@@ -181,28 +202,28 @@ dispatch() {  # decision N
     run-plan|retry-replan)
       # run-plan: clone root (no worktree yet); retry-replan: worktree (retries happen there).
       dir="$(_artifact_root "$branch")"
-      claude_run "$dir" "/plan ${n}"
+      claude_run "$dir" "/plan ${n}" "$n"
       bash "$STORE" set-phase "$n" plan
       ;;
     run-implement|retry-reimplement)
       # run-implement: ROOT before worktree exists; retry-reimplement: worktree.
       dir="$(_artifact_root "$branch")"
       pp="$(_plan_path_in "$dir" "$slug")"
-      claude_run "$dir" "/implement ${pp}"
+      claude_run "$dir" "/implement ${pp}" "$n"
       bash "$STORE" set-phase "$n" implement
       ;;
     run-validate)
       # The worktree once it exists (same root gather_snapshot reads), else the clone.
       dir="$(_artifact_root "$branch")"
       pp="$(_plan_path_in "$dir" "$slug")"
-      claude_run "$dir" "/validate ${pp}"
+      claude_run "$dir" "/validate ${pp}" "$n"
       bash "$STORE" set-phase "$n" validate
       ;;
     open-pr)
       # Idempotent fallback: a green gate left no PR → re-run /validate (push+PR+notify).
       dir="$(_artifact_root "$branch")"
       pp="$(_plan_path_in "$dir" "$slug")"
-      claude_run "$dir" "/validate ${pp}"
+      claude_run "$dir" "/validate ${pp}" "$n"
       ;;
     escalate)
       # Notify first (bias to delivery), then mark to prevent duplicates.
@@ -261,12 +282,13 @@ run() {
 
   local i
   for (( i = 1; i <= MAX_ITERS; i++ )); do
-    snap="$(gather_snapshot "$n")"
+    # Unknown state → drop the claim: the artifacts are on disk, so the next poll resumes here.
+    snap="$(gather_snapshot "$n")" || { rc=$?; _release "$n"; return "$rc"; }
     # Advance attempt counter on red before the decider reads it, then re-gather
     # so the snapshot forwarded to the decider reflects the incremented ATTEMPTS.
     if [ "$(_field "$snap" GATE)" = "red" ]; then
       bash "$STORE" incr-attempts "$n" >/dev/null
-      snap="$(gather_snapshot "$n")"
+      snap="$(gather_snapshot "$n")" || { rc=$?; _release "$n"; return "$rc"; }
     fi
     rc=0; decision="$(_decide "$snap")" || rc=$?
     if [ "$rc" -ne 0 ]; then

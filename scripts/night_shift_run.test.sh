@@ -62,6 +62,7 @@ cat > "$BIN/gh" << 'EOF'
 #!/usr/bin/env bash
 [ -n "${GH_LOG:-}" ]   && echo "gh $*"   >> "$GH_LOG"
 [ -n "${TIMELINE:-}" ] && echo "gh $*"   >> "$TIMELINE"
+[ "${FAKE_GH_FAIL:-}" = "$1 $2" ] && exit 1
 case "$1 $2" in
   "issue view")
     [ -n "${FAKE_LABELS:-}" ] && printf '%s\n' "$FAKE_LABELS"
@@ -100,6 +101,8 @@ if [ "${1:-}" = "--version" ]; then echo "${FAKE_CLAUDE_VERSION:-2.1.269} (Claud
 cmd="$2"
 [ -n "${CLAUDE_LOG:-}" ] && echo "claude cwd=$PWD args=$cmd" >> "$CLAUDE_LOG"
 [ -n "${TIMELINE:-}" ]   && echo "claude cwd=$PWD args=$cmd" >> "$TIMELINE"
+[ -n "${ARGS_LOG:-}" ]   && printf '%s\n' "$@" > "$ARGS_LOG"
+[ -n "${FAKE_JSON:-}" ]  && printf '%s\n' "$FAKE_JSON"
 if [ "${SIM_MODE:-0}" = "1" ]; then
   : "${SIM_N:?}" "${SIM_SLUG:?}" "${SIM_ROOT:?}" "${SIM_STATE:?}"
   case "$cmd" in
@@ -372,6 +375,15 @@ assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST_ESC2" bash "$SCRIPT_DIR/loop_state.sh" g
 assert_eq "$(cat "$CLOG_ESC2")" "" "(B-escalate) no claude invocation on escalate"
 assert_not_contains "$(cat "$GLOG_ESC2")" "pr create" "(B-escalate) no gh pr create on escalate"
 
+# (B6) each session leaves one usage line, and its text still reaches the log.
+R="$(mktemp -d "$WORK/b6.XXXXXX")"; ST="$WORK/state-b6"
+OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" \
+  FAKE_JSON='{"result":"plan written","is_error":false,"num_turns":4,"total_cost_usd":1.25,"modelUsage":{"m":{"outputTokens":9}}}' \
+  bash "$RUN" dispatch run-plan 61)"
+assert_eq "$OUT" "plan written" "(B6) prints the result text, not the JSON"
+assert_eq "$(jq -r '[.issue,.phase,.cost_usd,.models.m.outputTokens] | join(" ")' "$ST/usage.jsonl")" \
+          "61 /plan 1.25 9" "(B6) usage line carries issue, phase, cost and tokens"
+
 # =============================================================================
 # Slice C — drive loop + claim gate + selection
 # =============================================================================
@@ -459,6 +471,20 @@ OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-c5" \
 assert_eq "$RC" "3" "(C5) runaway hits MAX_ITERS → exit 3"
 assert_eq "$(printf '%s\n' "$(cat "$TL")" | grep -c 'claude .*args=/plan')" "3" "(C5) stopped after exactly MAX_ITERS iterations"
 
+# (C6) a failed gh read is "unknown": before the claim nothing is claimed …
+R="$(mktemp -d "$WORK/c6.XXXXXX")"; TL="$WORK/tl-c6"; : > "$TL"; RC=0
+OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-c6" FAKE_LABELS="ready-for-agent" \
+        TIMELINE="$TL" FAKE_GH_FAIL="issue view" bash "$RUN" run 61 2>&1)" || RC=$?
+assert_eq "$RC" "6" "(C6) unreadable labels → exit 6"
+assert_not_contains "$(cat "$TL")" "issue edit" "(C6) nothing claimed"
+# … and after it the claim is dropped and no session is spent (it used to read as "no PR").
+R="$(mkrepo)"; git -C "$R" branch feat/61-foo; TL="$WORK/tl-c6b"; : > "$TL"; RC=0
+OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-c6b" FAKE_LABELS="ready-for-agent" \
+        TIMELINE="$TL" FAKE_GH_FAIL="pr list" bash "$RUN" run 61 2>&1)" || RC=$?
+assert_eq "$RC" "6" "(C6) unreadable PR state → exit 6"
+assert_contains "$(cat "$TL")" "--remove-label in-progress" "(C6) claim released"
+assert_not_contains "$(cat "$TL")" "args=/" "(C6) no phase spawned on unknown state"
+
 # (C-fail) full failure-path drive: red gate → retry ladder → escalation → terminal no-op.
 # Validate never greens (SIM_FAIL_VALIDATE=1): plan+impl+val → red×1 (reimpl) →
 # val → red×2 (replan) → impl+val → red×3 (escalate) → noop. Second run is pure noop.
@@ -491,6 +517,8 @@ first_retry_cmd="$(awk -v n="$first_val_ln" 'NR>n && /args=\//{ print; exit }' "
 assert_contains "$first_retry_cmd" "/implement" "(C-fail) first retry after red gate is /implement (retry-reimplement)"
 replan_line="$(awk -v n="$first_val_ln" 'NR>n && /args=\/plan /{ print; exit }' "$TL_CF")"
 assert_contains "$replan_line" "/plan" "(C-fail) retry-replan (/plan) fires during ladder"
+after_replan="$(awk '/args=\/plan /{p++; next} p==2 && /args=\//{print; exit}' "$TL_CF")"
+assert_contains "$after_replan" "/implement" "(C-fail) the new plan is implemented before it is validated"
 # second run is a pure no-op: claim → noop (ESCALATED=1) → release; no new notify
 OUT_CF2="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$STATE_CF" \
               FAKE_LABELS="ready-for-agent" SIM_STATE="$ST_CF" \
