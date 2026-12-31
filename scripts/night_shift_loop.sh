@@ -233,6 +233,7 @@ drain() {
     case "$rc" in
       0) outcome="ok" ;;
       3) outcome="capped" ;;             # MAX_ITERS stopped it: neither finished nor failed
+      7) outcome="blocked" ;;            # the session said why, on the Issue
       *) outcome="failed" ;;
     esac
     _log "finished: #$n — $outcome, executor rc=$rc, $((SECONDS - t0))s"

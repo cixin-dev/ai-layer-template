@@ -242,6 +242,12 @@ The loop idles (polling every `POLL_INTERVAL` seconds) when the queue is empty. 
   usage limit, or a login that dies mid-run, strands one Issue per poll, not the whole queue. Un-stick by human
   triage — fix the underlying issue, then `gh issue edit N --remove-label in-progress` to
   re-offer it.
+- **Blocked session** (executor rc 7, pushed as `blocked`): the session said it could not finish, e.g.
+  the clone's `main` has uncommitted changes. The reason is a comment on the Issue and a `blocked:`
+  line in the log. The pass ends there, because the next Issue would likely hit the same thing. Fix the
+  cause **before** removing `in-progress`; the same phase then runs again.
+  A blocked *retry* has used up its attempt, like any retry that died; `loop_state.sh clear N` resets
+  the count.
 - **Escalated task** (carries the `ESCALATED` marker + no `in-progress`, no open PR): also
   excluded by the terminal check. Clear via `loop_state.sh` + relabel `ready-for-agent` to
   re-try after human intervention.

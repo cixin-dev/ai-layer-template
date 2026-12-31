@@ -106,6 +106,10 @@ cmd="$2"
 [ -n "${ARGS_LOG:-}" ]   && printf '%s\n' "$@" > "$ARGS_LOG"
 [ -n "${FAKE_JSON:-}" ]  && printf '%s\n' "$FAKE_JSON"
 [ -n "${FAKE_WRITE:-}" ] && printf 'revised plan\n' > "$FAKE_WRITE"
+# FAKE_REPORT=<executor>: the session reports that it is blocked, on the phase FAKE_REPORT_AT (default any).
+case "$cmd" in "${FAKE_REPORT_AT:-/}"*)
+  [ -n "${FAKE_REPORT:-}" ] && "$FAKE_REPORT" report 61 "main has uncommitted changes" >/dev/null ;;
+esac
 if [ "${SIM_MODE:-0}" = "1" ]; then
   : "${SIM_N:?}" "${SIM_SLUG:?}" "${SIM_ROOT:?}" "${SIM_STATE:?}"
   case "$cmd" in
@@ -402,7 +406,7 @@ done
 assert_not_contains "$(cat "$AL")" "check-xyz" "(B-verdict) only the latest verdict is handed over"
 for d in run-plan run-implement; do
   NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b-first" ARGS_LOG="$AL" bash "$RUN" dispatch "$d" 61
-  assert_not_contains "$(cat "$AL")" "--append-system-prompt" "(B-verdict) first-attempt $d carries no note"
+  assert_not_contains "$(cat "$AL")" "Night Shift retry" "(B-verdict) first-attempt $d carries no retry note"
 done
 
 # (B-verdict-big) a verdict longer than one argv string may be (128 KiB) still starts the session.
@@ -457,6 +461,40 @@ assert_eq "$(jq -r '[.issue,.phase,.cost_usd,.models.m.outputTokens] | join(" ")
 AL="$WORK/args-b7"
 NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b7" ARGS_LOG="$AL" bash "$RUN" dispatch run-plan 61
 assert_contains "$(cat "$AL")" "Bash(gh pr merge *)" "(B7) merge denied on the command line"
+
+# (B8) is_error with rc 0 is a failed session: non-zero, and the phase is not recorded.
+ST="$WORK/state-b8"; RC=0
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_JSON='{"result":"limit reached","is_error":true}' \
+  bash "$RUN" dispatch run-plan 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC" "1" "(B8) is_error → exit 1"
+assert_eq "$(phase_of "$ST")" "" "(B8) phase not recorded"
+RC=0   # known-good: the same result without the error is a finished phase
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_JSON='{"result":"plan written","is_error":false}' \
+  bash "$RUN" dispatch run-plan 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC $(phase_of "$ST")" "0 plan" "(B8) is_error false → recorded"
+
+# (B9) a session is told how to report that it is blocked, and is allowed to run exactly that.
+assert_contains "$(cat "$AL")" "Bash($RUN report *)" "(B9) the report command is allowed"
+assert_contains "$(cat "$AL")" "$RUN report 61 " "(B9) the session is told the command, with its Issue number"
+RC=0; NIGHT_SHIFT_STATE_DIR="$WORK/state-b9" bash "$RUN" report ../61 x >/dev/null 2>&1 || RC=$?
+assert_eq "$RC" "2" "(B9) report refuses anything but an Issue number"
+
+# (B10) blocked: the reason goes to the Issue and the phase is not recorded, so a blocked /validate
+# is not a red gate. A report left over from an earlier session does not count.
+mkretry b-blocked; GLOG="$WORK/glog-b10"; : > "$GLOG"
+NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" set-phase 61 implement
+RC=0; OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" GH_LOG="$GLOG" FAKE_REPORT="$RUN" \
+  bash "$RUN" dispatch run-validate 61 2>&1)" || RC=$?
+assert_eq "$RC $(phase_of "$ST")" "7 implement" "(B10) blocked /validate → exit 7, phase not recorded"
+assert_contains "$(cat "$GLOG")" "issue comment 61 --body Night Shift stopped at /validate: main has uncommitted changes" "(B10) reason posted on the Issue"
+assert_eq "$(ls "$ST" | grep -c blocked)" "0" "(B10) the report is used up"
+echo "left over" > "$ST/61.blocked"; RC=0
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" bash "$RUN" dispatch run-validate 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC $(phase_of "$ST")" "0 validate" "(B10) a left-over report does not block the next session"
+RC=0; OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_GH_FAIL="issue comment" FAKE_REPORT="$RUN" \
+  bash "$RUN" dispatch run-validate 61 2>&1)" || RC=$?
+assert_eq "$RC" "7" "(B10) a failed comment does not change the exit"
+assert_contains "$OUT" "could not be posted" "(B10) a failed comment is said out loud"
 
 # =============================================================================
 # Slice C — drive loop + claim gate + selection
@@ -559,6 +597,15 @@ assert_eq "$RC" "6" "(C6) unreadable PR state → exit 6"
 assert_contains "$(cat "$TL")" "--remove-label in-progress" "(C6) claim released"
 assert_not_contains "$(cat "$TL")" "args=/" "(C6) no phase spawned on unknown state"
 
+# (C7) a blocked session stops the task after ONE session, not at the cap, and keeps the claim.
+R="$(mktemp -d "$WORK/c7.XXXXXX")"; TL="$WORK/tl-c7"; : > "$TL"; RC=0
+OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-c7" FAKE_LABELS="ready-for-agent" \
+        TIMELINE="$TL" FAKE_REPORT="$RUN" bash "$RUN" run 61 2>&1)" || RC=$?
+assert_eq "$RC" "7" "(C7) blocked → exit 7"
+assert_eq "$(grep -c 'args=/' "$TL")" "1" "(C7) one session, not MAX_ITERS"
+assert_contains "$OUT" "blocked: #61 at /plan — main has uncommitted changes" "(C7) reason in the log"
+assert_not_contains "$(cat "$TL")" "--remove-label" "(C7) claim kept: a human has to look"
+
 # (C-fail) full failure-path drive: red gate → retry ladder → escalation → terminal no-op.
 # Validate never greens (SIM_FAIL_VALIDATE=1): plan+impl+val → red×1 (reimpl) →
 # val → red×2 (replan) → impl+val → red×3 (escalate) → noop. Second run is pure noop.
@@ -577,6 +624,7 @@ tl_cf="$(cat "$TL_CF")"
 nlog_cf="$(cat "$NLOG_CF")"
 assert_eq "$RC" "0" "(C-fail) failure drive → exit 0"
 assert_contains "$OUT_CF" "done: #61" "(C-fail) reaches terminal done"
+assert_not_contains "$tl_cf" "issue comment" "(C-fail) a red gate is not reported as blocked"
 # exactly one escalation notify
 assert_eq "$(printf '%s\n' "$nlog_cf" | grep -c 'notify')" "1" "(C-fail) exactly one notify call"
 assert_contains "$nlog_cf" "fail"     "(C-fail) notify level=fail"
