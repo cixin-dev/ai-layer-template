@@ -67,7 +67,8 @@ _candidates_tsv() {
 }
 
 _terminal_for() {  # N → exit 0 if already terminal (PR open or escalated)
-  "$RUN" snapshot "$1" 2>/dev/null | grep -qE '^(PR_OPEN|ESCALATED)=1$'
+  # Not a pipe: `grep -q` quits at the match, and `pipefail` would report the SIGPIPE as "no match".
+  grep -qE '^(PR_OPEN|ESCALATED)=1$' <<< "$("$RUN" snapshot "$1" 2>/dev/null)"
 }
 
 # select_issue [exclude_csv] — lowest grabbable Issue not present in the optional
