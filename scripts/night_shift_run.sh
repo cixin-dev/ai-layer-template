@@ -166,7 +166,9 @@ check_claude() {  # operator check: what the script will exec, and whether it cl
 claude_run() {  # dir cmd N
   _claude_path_ver >/dev/null
   local out rc=0 t0=$SECONDS
-  local args=(-p "$2" --output-format json)
+  # The PR is the human gate, so deny the usual merge command. Not a full boundary: `gh -R … pr
+  # merge` and `gh api` still get through.
+  local args=(-p "$2" --output-format json --disallowedTools "Bash(gh pr merge *)")
   out="$(cd "$1" && "$CLAUDE" "${args[@]}" < /dev/null)" || rc=$?
   jq -r '.earlier_results[]?, .result // empty' <<< "$out" 2>/dev/null || printf '%s\n' "$out"
   _log_usage "$3" "${2%% *}" "$rc" "$((SECONDS - t0))" "$out"

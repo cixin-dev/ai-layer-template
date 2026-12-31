@@ -384,6 +384,11 @@ assert_eq "$OUT" "plan written" "(B6) prints the result text, not the JSON"
 assert_eq "$(jq -r '[.issue,.phase,.cost_usd,.models.m.outputTokens] | join(" ")' "$ST/usage.jsonl")" \
           "61 /plan 1.25 9" "(B6) usage line carries issue, phase, cost and tokens"
 
+# (B7) phase sessions are denied `gh pr merge`.
+AL="$WORK/args-b7"
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b7" ARGS_LOG="$AL" bash "$RUN" dispatch run-plan 61
+assert_contains "$(cat "$AL")" "Bash(gh pr merge *)" "(B7) merge denied on the command line"
+
 # =============================================================================
 # Slice C — drive loop + claim gate + selection
 # =============================================================================
