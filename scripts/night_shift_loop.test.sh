@@ -35,6 +35,16 @@ assert_not_contains() { # $1 haystack  $2 needle  $3 desc
   fi
 }
 
+# Every line starts with one local timestamp, e.g. `2026-12-31 12:40:03 +0800 dispatch: #62`.
+assert_stamped() {      # $1 loop output  $2 desc
+  local bad
+  bad="$(printf '%s\n' "$1" | grep -vE '^[0-9]{4}(-[0-9]{2}){2} [0-9]{2}(:[0-9]{2}){2} [+-][0-9]{4} [a-z]')" || true
+  if [ -z "$1" ] || [ -n "$bad" ]; then
+    echo "FAIL: $2 (no timestamp on: '${bad:-no output at all}')"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
 nlines() { wc -l < "$1" | tr -d ' '; }
 
 # =============================================================================
@@ -213,6 +223,7 @@ got="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
        bash "$LOOP" select 2>&1)" || RC=$?
 assert_eq "$RC" "0" "(S5) gh failure → select still exits 0"
 assert_contains "$got" "gh issue list failed (rc=4)" "(S5) gh failure is reported with its rc"
+assert_stamped "$(grep '^gh: ' -v <<< "$got")" "(S5) gh failure is timestamped"
 
 # =============================================================================
 # Slice D — drain
@@ -270,6 +281,7 @@ OUT_D3="$(timeout 20 env NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
            bash "$LOOP" drain 2>&1)" || RC=$?
 assert_eq "$RC" "0" "(D3) claim-not-stuck failure → drain exits 0, no hot-spin (timeout=fail)"
 assert_contains "$OUT_D3" "no progress on #62" "(D3) no-progress guard message printed"
+assert_stamped "$OUT_D3" "(D3) every log line is timestamped"
 dispatch_count_d3="$(grep -c '^run 62$' "$TL_D3" || echo 0)"
 assert_eq "$dispatch_count_d3" "1" "(D3) issue dispatched exactly once, not re-dispatched"
 
@@ -309,6 +321,7 @@ drain_case() {
              RUN_STATE="$WORK/run-$name" NIGHT_SHIFT_STATE_DIR="$WORK/state-$name" TIMELINE="$TL" \
              FAKE_GH_TSV="$(printf '62\tready-for-agent\n63\tready-for-agent')" "$@" \
              timeout 20 bash "$LOOP" drain 2>&1)" || RC=$?
+  assert_stamped "$OUT" "($name) every log line is timestamped"
 }
 
 # (D5) rc 3 → recorded as capped, one push, and the queue goes on.
@@ -364,6 +377,7 @@ OUT_G1="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
            FAKE_GH_TSV="" FAKE_CLOSED="84" \
            bash "$LOOP" drain 2>&1)" || RC=$?
 assert_eq "$RC" "0" "(G1) drain with GC sweep → exit 0"
+assert_stamped "$OUT_G1" "(G1) GC line is timestamped"
 [ -e "$ST_G1/84.state" ] && g1_84=present || g1_84=gone
 assert_eq "$g1_84" "gone" "(G1) CLOSED #84 state cleared"
 [ -e "$ST_G1/86.state" ] && g1_86=present || g1_86=gone
@@ -436,6 +450,7 @@ RC=0; OUT_Y1="$(ns_drain "$FX1")" || RC=$?
 assert_eq "$RC" "0" "(Y1) behind clone → drain exits 0"
 assert_eq "$(head_of "$FX1/ns")" "$(head_of "$FX1/origin.git" main)" "(Y1) clone main fast-forwarded to origin/main"
 assert_contains "$OUT_Y1" "sync: main" "(Y1) advance logged"
+assert_stamped "$(grep -v '^NEWCODE' <<< "$OUT_Y1")" "(Y1) every log line is timestamped once across the re-exec"
 assert_contains "$OUT_Y1" "NEWCODE: pass ran the pulled loop" "(Y1) rest of the pass re-exec'd onto the pulled loop"
 assert_contains "$OUT_Y1" "dispatch: #62" "(Y1) pass still dispatches after the sync"
 
@@ -459,6 +474,7 @@ RC=0; OUT_Y3="$(ns_drain "$FX3")" || RC=$?
 assert_eq "$RC" "0" "(Y3) off-main clone → drain exits 0"
 assert_eq "$(head_of "$FX3/ns")" "$before_y3" "(Y3) refused sync leaves HEAD untouched"
 assert_contains "$OUT_Y3" "sync: REFUSED" "(Y3) refusal is loud"
+assert_stamped "$OUT_Y3" "(Y3) refusal is timestamped"
 assert_contains "$OUT_Y3" "'stray', not main" "(Y3) refusal names the off-main branch"
 assert_not_contains "$OUT_Y3" "dispatch:" "(Y3) no dispatch on a clone that cannot sync"
 RC=0; ns_drain "$FX3" > /dev/null || RC=$?
@@ -544,6 +560,7 @@ OUT_L1="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
            bash "$LOOP" loop 2>&1)" || RC=$?
 assert_eq "$RC" "0" "(L1) empty queue loop exits 0 after MAX_POLLS"
 assert_contains "$OUT_L1" "reached MAX_POLLS=2" "(L1) max polls message"
+assert_stamped "$OUT_L1" "(L1) every log line is timestamped"
 assert_contains "$(cat "$TL_L1")" "sleep" "(L1) sleep invoked when queue empty"
 
 # (L2) happy-path ordering: dispatch logged BEFORE any sleep.
@@ -578,6 +595,7 @@ OUT_L3="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
            bash "$LOOP" loop 2>&1)" || RC=$?
 assert_eq "$RC" "0" "(L3) pre-existing stop file → exit 0"
 assert_contains "$OUT_L3" "kill switch" "(L3) kill switch message printed"
+assert_stamped "$OUT_L3" "(L3) kill switch line is timestamped"
 assert_not_contains "$(cat "$TL_L3")" "run 62" "(L3) no dispatch when stop file present"
 
 # (L4) kill switch mid-run: fake sleep writes stop file on first call.
