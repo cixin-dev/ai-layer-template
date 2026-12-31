@@ -120,6 +120,7 @@ Overall:   PASS / FAIL
   review → merge.
 - **FAIL**: list every failing check with its error. Fix, re-run, achieve PASS before
   declaring done. Leave the plan in `.agents/plans/` — a failing gate is not "completed".
+  If it stays red, end with that list: the Night Shift hands this session's text to the retry.
 
 ## Phase 5 — Push, open PR, and hand to human review
 

@@ -64,7 +64,9 @@ Delegate heavy codebase research to sub-agents so the main context stays in the 
 
 ## Phase 4 — Generate
 
-Write the plan to `.agents/plans/{kebab-case-name}.plan.md`:
+Write the plan to `.agents/plans/{kebab-case-name}.plan.md`. If the current feature branch already
+has this Issue's plan, this is a re-plan: overwrite that file, because the next `/implement` is given
+its path. Structure:
 
 ```markdown
 # Plan: {Feature Name}
