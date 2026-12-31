@@ -11,7 +11,7 @@ FAILURES=0
 
 assert_pass() {
   local output="$1" msg="$2"
-  if ! printf '%s' "$output" | grep -q "PIV checks passed"; then
+  if ! grep -q "PIV checks passed" <<< "$output"; then
     echo "FAIL: $msg (expected pass, got: $output)"
     FAILURES=$((FAILURES + 1))
   fi
@@ -19,7 +19,7 @@ assert_pass() {
 
 assert_skipped() {
   local output="$1" msg="$2"
-  if ! printf '%s' "$output" | grep -q "skipped"; then
+  if ! grep -q "skipped" <<< "$output"; then
     echo "FAIL: $msg (expected skip, got: $output)"
     FAILURES=$((FAILURES + 1))
   fi
@@ -27,10 +27,10 @@ assert_skipped() {
 
 assert_fail_contains() {
   local output="$1" pattern="$2" msg="$3"
-  if printf '%s' "$output" | grep -q "PIV checks passed"; then
+  if grep -q "PIV checks passed" <<< "$output"; then
     echo "FAIL: $msg (expected failure but passed)"
     FAILURES=$((FAILURES + 1))
-  elif ! printf '%s' "$output" | grep -qF "$pattern"; then
+  elif ! grep -qF -- "$pattern" <<< "$output"; then
     echo "FAIL: $msg (expected '$pattern' in: $output)"
     FAILURES=$((FAILURES + 1))
   fi
@@ -200,7 +200,7 @@ assert_skipped "$output_n" "test(n): docs/* branch skips"
 BARE_H="$TMPDIR_ROOT/bare_h"
 mkdir -p "$BARE_H"
 output_h="$(cd "$BARE_H" && bash "$CHECK" 2>&1)"
-if printf '%s' "$output_h" | grep -q "FAIL"; then
+if grep -q "FAIL" <<< "$output_h"; then
   echo "FAIL: test(h): non-git dir should skip, not fail"
   FAILURES=$((FAILURES + 1))
 fi
@@ -211,6 +211,33 @@ make_repo "$REPO_I"
 git -C "$REPO_I" checkout -q "$(git -C "$REPO_I" rev-parse HEAD)"
 output_i="$(cd "$REPO_I" && bash "$CHECK" 2>&1)"
 assert_skipped "$output_i" "test(i): detached HEAD skips"
+
+# --- Test (o): first commit adds plan + >64 KB of extra paths → passes (#141) ---
+# `.agents/plans/...` sorts before `.agents/scratch_...`; piping printf into grep -qE under
+# pipefail, grep exits on line 1 while printf still has >64 KB to write → SIGPIPE (141) turns
+# a real match into a false failure.
+REPO_O="$TMPDIR_ROOT/repo_o"
+make_repo "$REPO_O"
+git -C "$REPO_O" checkout -q -b feat/issue-141
+mkdir -p "$REPO_O/.agents/plans"
+echo "# plan" > "$REPO_O/.agents/plans/my-feature.plan.md"
+pad_x="$(printf 'x%.0s' {1..80})"
+pad_y="$(printf 'y%.0s' {1..80})"
+pad_z="$(printf 'z%.0s' {1..80})"
+pad_dir="$REPO_O/.agents/scratch_${pad_x}/sub_${pad_y}"
+mkdir -p "$pad_dir"
+for i in $(seq -w 1 500); do
+  : > "$pad_dir/file_${i}_${pad_z}.txt"
+done
+git -C "$REPO_O" add .agents/
+git -C "$REPO_O" commit -q -m "docs(plan): add plan with >64KB companion paths"
+rc_o=0
+output_o="$(cd "$REPO_O" && bash "$CHECK" 2>&1)" || rc_o=$?
+if [ "$rc_o" -ne 0 ]; then
+  echo "FAIL: test(o): expected rc 0, got rc=$rc_o ($output_o)"
+  FAILURES=$((FAILURES + 1))
+fi
+assert_pass "$output_o" "test(o): plan in large multi-file first commit passes without SIGPIPE miss"
 
 if [ "$FAILURES" -eq 0 ]; then
   echo "All tests passed."

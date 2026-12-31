@@ -15,7 +15,7 @@ FAILURES=0
 
 assert_contains() {
   local output="$1" pattern="$2" msg="$3"
-  if ! printf '%s' "$output" | grep -qF "$pattern"; then
+  if ! grep -qF -- "$pattern" <<< "$output"; then
     echo "FAIL: $msg"
     FAILURES=$((FAILURES + 1))
   fi
@@ -23,7 +23,7 @@ assert_contains() {
 
 assert_not_contains() {
   local output="$1" pattern="$2" msg="$3"
-  if printf '%s' "$output" | grep -qF "$pattern"; then
+  if grep -qF -- "$pattern" <<< "$output"; then
     echo "FAIL: $msg"
     FAILURES=$((FAILURES + 1))
   fi

@@ -32,7 +32,7 @@ out_good="$(cd "$GOOD" && bash "$CHECK" 2>&1)" || rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "FAIL: known-good (100755) should exit 0, got rc=$rc: $out_good"
   FAILURES=$((FAILURES + 1))
-elif ! printf '%s' "$out_good" | grep -q "exec-bit check passed"; then
+elif ! grep -q "exec-bit check passed" <<< "$out_good"; then
   echo "FAIL: known-good missing pass message: $out_good"
   FAILURES=$((FAILURES + 1))
 fi
@@ -49,10 +49,10 @@ out_bad="$(cd "$BAD" && bash "$CHECK" 2>&1)" || rc=$?
 if [ "$rc" -ne 1 ]; then
   echo "FAIL: known-bad (100644) should exit 1 (check's fail path), got rc=$rc: $out_bad"
   FAILURES=$((FAILURES + 1))
-elif ! printf '%s' "$out_bad" | grep -q "committed non-executable"; then
+elif ! grep -q "committed non-executable" <<< "$out_bad"; then
   echo "FAIL: known-bad missing the FAIL reason: $out_bad"
   FAILURES=$((FAILURES + 1))
-elif ! printf '%s' "$out_bad" | grep -q "tool.sh"; then
+elif ! grep -q "tool.sh" <<< "$out_bad"; then
   echo "FAIL: known-bad did not name the offending file: $out_bad"
   FAILURES=$((FAILURES + 1))
 fi

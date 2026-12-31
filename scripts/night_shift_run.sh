@@ -427,7 +427,7 @@ main() {
     check-claude) check_claude ;;
     ''|-h|--help) usage ;;
     *)
-      if printf '%s' "$cmd" | grep -qE '^[0-9]+$'; then
+      if grep -qE '^[0-9]+$' <<< "$cmd"; then
         run "$cmd"        # primary entry point: night_shift_run.sh <issue-number>
       else
         usage

@@ -37,7 +37,7 @@ case "$cmd" in
     ;;
   get-attempts)
     raw=$(_read_key "$(_file "$task")" attempts)
-    if printf '%s' "$raw" | grep -qE '^[0-9]+$'; then
+    if grep -qE '^[0-9]+$' <<< "$raw"; then
       printf '%s\n' "$raw"
     else
       printf '0\n'
@@ -68,7 +68,7 @@ case "$cmd" in
     ;;
   incr-attempts)
     raw=$(_read_key "$(_file "$task")" attempts)
-    if printf '%s' "$raw" | grep -qE '^[0-9]+$'; then
+    if grep -qE '^[0-9]+$' <<< "$raw"; then
       n=$((raw + 1))
     else
       n=1
