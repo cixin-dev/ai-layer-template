@@ -4,7 +4,7 @@
 # A shell script committed non-executable (git mode 100644) rc-126's the instant
 # anything execs it by path — no shell wrapper, no interpreter prefix, just
 # "Permission denied". night_shift_run.sh shipped 100644 and died exactly this
-# way at Night Shift launch, exec'd directly at night_shift_loop.sh:110
+# way at Night Shift launch, exec'd directly by night_shift_loop.sh
 # ("$RUN" "$n"). Nothing caught it because the break is silent until run.
 #
 # We read git's INDEX mode, not the working-tree bit: core.fileMode is false on

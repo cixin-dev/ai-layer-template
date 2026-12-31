@@ -48,11 +48,17 @@ ai-layer-template/
 │   │   ├── plan.md                 # PIV: Plan phase
 │   │   ├── implement.md            # PIV: Implement phase
 │   │   ├── validate.md             # PIV: Validate phase (full gate + E2E)
+│   │   ├── clean-worktree.md       # teardown after a PR merges
+│   │   ├── dashboard.md            # read-only overview of worktrees + Night Shift
 │   │   └── retroactive.md          # System Evolution: improve the AI Layer
 │   ├── hooks/
 │   │   ├── validate_gate.py        # Stop hook: blocks session end on red gate
-│   │   ├── security_guard.py       # PreToolUse hook: deny .env reads + rm -rf
-│   │   └── harness_freshness.sh    # SessionStart hook: warns when user scope is stale
+│   │   ├── security_guard.py       # PreToolUse hook: deny .env access, recursive
+│   │   │                           #   deletes, opaque execution, dangerous pushes
+│   │   ├── harness_freshness.sh    # SessionStart hook: warns when user scope is stale
+│   │   ├── notify.sh               # PASS/FAIL notifications (bell + optional push)
+│   │   └── notify.local.conf.example
+│   ├── settings.shared.json        # shared agent settings
 │   ├── validate.sh                 # this repo's gate script (project-specific,
 │   │                               #   not synced); each project writes its own
 │   └── skills/
@@ -67,12 +73,14 @@ ai-layer-template/
 │       ├── stop_validate.py
 │       ├── post_tool_use_lint.py
 │       └── security_guard.py
-├── scripts/
+├── scripts/                        # tests sit beside these as *.test.sh
 │   ├── sync.sh                     # symlink machinery + wire hooks into ~/.claude/
-│   ├── sync.test.sh
 │   ├── unsync.sh                   # inverse of sync.sh — clean teardown
-│   ├── unsync.test.sh
-│   └── harness_freshness.test.sh   # known-good / known-bad seam for the freshness hook
+│   ├── piv_check.sh                # gate: plan is the first commit, report exists
+│   ├── exec_bit_check.sh           # gate: every tracked *.sh is executable
+│   ├── worktree_path.sh            # resolve a worktree by exact branch
+│   ├── loop_state.sh               # Night Shift per-task state store
+│   └── night_shift_{loop,run,decide}.sh   # Night Shift loop, executor, decider
 └── README.md
 ```
 
@@ -88,12 +96,14 @@ bash scripts/sync.sh --dry-run
 bash scripts/sync.sh
 ```
 
-`sync.sh` symlinks each owned skill, command, and hook into `~/.claude/{skills,commands,hooks}/`
-and **additively wires the three hook entries into `~/.claude/settings.json`** (writes a `.bak`
+`sync.sh` symlinks each owned skill and command into `~/.claude/{skills,commands}/`, copies each
+hook into `~/.claude/hooks/` (so hooks survive an unmounted share, ADR-0012), and **additively
+wires the three hook entries into `~/.claude/settings.json`** (writes a `.bak`
 first; idempotent; never removes your existing keys; falls back to printing a manual snippet
 if `python3` is missing or the file is unparseable). Run once after cloning; re-run after
-pulling updates to pick up new or renamed items. Real files at a target path are warned and
-skipped — they are never overwritten.
+pulling updates to pick up new or renamed items. Real files at a skill or command path are warned
+and skipped, never overwritten; a hook copy that differs from this repo's is overwritten with a
+warning.
 
 To reverse the install:
 
@@ -120,7 +130,7 @@ The **freshness check** (`harness_freshness.sh`) is a `SessionStart` hook that r
 symlinks in `~/.claude/{commands,skills}` to their source checkouts and prints one line per
 finding — behind upstream (fetches at most once a day, fails open offline), off the default
 branch or dirty, a dangling link, a hook copy that differs from its source, a PATH `claude` that
-is not `~/.claude/local/claude`. Silent when fresh;
+is not `~/.claude/local/claude`, a skill that calls a missing or user-invoked skill. Silent when fresh;
 never blocks a session. `bash .claude/hooks/harness_freshness.sh --strict` reproduces it by hand
 with exit 1 on any finding (ADR-0029).
 
@@ -128,9 +138,11 @@ with exit 1 on any finding (ADR-0029).
 > Run `bash scripts/sync.sh --dry-run` to see what will be skipped, remove those paths, then
 > run `bash scripts/sync.sh`.
 
-> **Note:** `grill-with-docs`, `to-spec`, and `to-tickets` are referenced in the workflow but
-> are not vendored here — they are external Claude Code skills (e.g. from the FleetView skill
-> registry) that you install separately into `~/.claude/skills/`.
+> **Note:** the workflow also uses skills that are not vendored here: `grill-with-docs`,
+> `to-spec`, `to-tickets` and `handoff`, plus the shared ones they call (`grilling`,
+> `domain-modeling`, `codebase-design`). They come from Matt Pocock's skills repo. Symlink each
+> one you need by hand into `~/.claude/skills/` (ADR-0007, ADR-0030); don't run that repo's own
+> link installer, which also links skills this setup keeps out (ADR-0029).
 
 ## Enabling the Night Shift (the push dial)
 

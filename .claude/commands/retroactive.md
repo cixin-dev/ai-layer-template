@@ -76,8 +76,9 @@ and a check sits fine at the latest layer, the gate.
   demand a plan that does not exist.
 - Make the edit to the relevant Harness file(s) — a check in `.claude/validate.sh` / the test
   suite, or an AI Layer rule/command/skill/example.
-- Add a concrete entry to `CLAUDE.md`'s "Do-not" / project-specifics list if a footgun
-  was involved.
+- If a footgun was involved, sharpen the `CLAUDE.md` "Do-not" line that already covers it, or
+  add one: the rule and its reason, in one or two sentences. The incident goes in the commit
+  message.
 - Because the Harness is in source control, commit it as its own change with a message
   explaining the originating bug — this is a compounding safeguard for everyone who uses
   the layer next.

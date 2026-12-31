@@ -94,19 +94,13 @@ planner, architect (those name other roles/steps)
 One independently-grabbable unit of work — the output of Strategic Planning and the input
 to one pass of the PIV Loop. Issues are the bridge across the two phases: Phase 1 produces
 them, Phase 2 consumes them one at a time. The implementer agent's intake source is a
-**GitHub Issue** — the unit is named for what it natively is, not for a tracker-independent
-abstraction (ADR-0008 reverses the earlier "Ticket" framing: tracker-independence is
-over-engineering for a solo, GitHub-bound project). Issues are produced by `to-tickets` and
-live on GitHub; `/plan` consumes exactly one (by number or URL), with ordering and
-dependencies expressed as GitHub Issue links (`Blocked by #NN`). The "user story" inside an
-Issue is a field of its content, not another name for it. (Pre-GitHub, an Issue was drafted
-as a local file under `.agents/tickets/`; the GitHub cutover retired that crutch — see
-ADR-0011. Those drafts are frozen as planning history, not migrated.)
-_Avoid_: Ticket (the tracker-independence it bought is over-engineering here — ADR-0008;
-the residual "Ticket" wording was swept at the GitHub cutover (ADR-0011) and now survives
-only in the frozen `.agents/tickets/` archive and historical ADRs/reports, not as a licence
-for new use); Jira (a different specific tracker; this project is on GitHub); "story" /
-"user story" as a *name for this unit of work* — the unit is an **Issue** (Scrum baggage).
+**GitHub Issue**, named for what it natively is. Issues are produced by `to-tickets` and live on
+GitHub; `/plan` consumes exactly one (by number or URL), with ordering and dependencies expressed
+as GitHub Issue links (`Blocked by #NN`). The "user story" inside an Issue is a field of its
+content, not another name for it. `.agents/tickets/` holds frozen pre-GitHub drafts (ADR-0011).
+_Avoid_: Ticket (tracker-independence is over-engineering for a solo, GitHub-bound project —
+ADR-0008); Jira (a different specific tracker); "story" / "user story" as a *name for this unit
+of work* — the unit is an **Issue** (Scrum baggage).
 Boundary: "User Stories" remains legal as a PRD source-section and `covers_stories` as an
 Issue field — those name a field/source, not the unit.
 
@@ -276,11 +270,11 @@ _Avoid_: stretching it to cover PR review (that is the **boundary gate**); readi
 it names the human's queue-loading work, not a time of day.
 
 **clone pointer**:
-A well-known file (at `$XDG_STATE_HOME/night-shift/<repo>/clone-root`) the Night Shift executor
-writes on every drain; its single-line contents are the absolute path to the executor's own
-**clone**'s main checkout. It makes
-the executor **self-locating** — it *publishes* where it is, so any read-only observer (`/dashboard`
-today, #63 multi-clone tooling later) locates the live clone instead of guessing a convention path.
+A well-known file (at `$XDG_STATE_HOME/night-shift/<repo>/clone-root`) whose single-line contents
+are the absolute path to the Night Shift executor's own **clone**'s main checkout. Decided in
+ADR-0027, **not implemented yet**: the executor will write it on every drain, making itself
+**self-locating**, so any read-only observer can find the live clone. Until then `/dashboard`
+guesses a convention path.
 Lives *outside* the clone by necessity: an observer that does not yet know where the clone is cannot
 read a file inside it (chicken-and-egg). See ADR-0027.
 _Avoid_: location beacon (implies active broadcast; this is a passively-read file); pointer file

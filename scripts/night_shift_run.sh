@@ -26,7 +26,7 @@
 #   NIGHT_SHIFT_STATE_DIR (default: $ROOT/.night-shift)  loop_state store
 #   NIGHT_SHIFT_TRIGGER_LABEL (default: ready-for-agent) the trigger label; #63 decided it stays `ready-for-agent` — ADR-0025
 #   NIGHT_SHIFT_CLAIM_LABEL   (default: in-progress)     claim label
-#   NIGHT_SHIFT_MAX_ITERS     (default: 6)               runaway safety cap
+#   NIGHT_SHIFT_MAX_ITERS     (default: 3*K+6 = 15)      runaway safety cap; K = NIGHT_SHIFT_MAX_ATTEMPTS
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

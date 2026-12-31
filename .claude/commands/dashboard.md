@@ -36,25 +36,17 @@ For each worktree that is **not** the main repo root:
 
 **D. Night Shift loop state**
 
-The durable per-task loop state lives in `.night-shift/*.state`. Because the executor runs in its
-**own clone** (ADR-0024), that state lives *outside* this checkout. The durable way to locate it is
-the **`clone pointer`** — the executor publishes its clone's path for observers to read (ADR-0027);
-**until Task 2 implements that**, the block below uses an **interim convention guess**
-(`~/night-shift/<repo>/`, `<repo>` from this repo's `origin`) — *not* a documented path (ADR-0024
-documents the own-clone, **not** this layout). Known limitation this interim keeps: if the clone is
-ever off-convention it **silently** falls back to an empty in-checkout `.night-shift` and renders
-`(none)` for a *live* loop — the false-negative ADR-0027 removes. An explicit `NIGHT_SHIFT_STATE_DIR`
-overrides. This section renders `(none)` when the resolved directory is empty. A single dir is shown
-— if multiple Night Shift clones ever run concurrently (#63), only the resolved clone is visible
-here.
+The durable per-task loop state lives in `.night-shift/*.state`. The executor runs in its **own
+clone** (ADR-0024), so that state is *outside* this checkout. The block below looks in
+`~/night-shift/<repo>/` (`<repo>` from this repo's `origin`), which is a guess at the clone's
+location. If the clone is elsewhere, the block falls back to this checkout's empty `.night-shift`
+and renders `(none)` even for a *live* loop. An explicit `NIGHT_SHIFT_STATE_DIR` overrides the
+guess; ADR-0027's **`clone pointer`** will replace it but is not implemented yet. Only one
+directory is shown, even if several Night Shift clones run at once.
 
 ```bash
 # loop_state.sh resolves the dir from NIGHT_SHIFT_STATE_DIR, so export it once and the glob
-# and the accessors agree. The executor runs in its OWN clone (ADR-0024); the durable way to
-# locate it is the clone pointer (ADR-0027), which Task 2 implements. Until then this is an
-# INTERIM convention guess — ~/night-shift/<repo>/, <repo> from THIS repo's origin — NOT a
-# documented path; if the clone is off-convention it silently falls back to the in-checkout
-# dir (the false-negative ADR-0027 removes). An explicit NIGHT_SHIFT_STATE_DIR still wins.
+# and the accessors agree. The clone path below is a guess (see above).
 if [ -z "${NIGHT_SHIFT_STATE_DIR:-}" ]; then
   _ns_repo="$(basename -s .git "$(git remote get-url origin 2>/dev/null)" 2>/dev/null)"
   _ns_conv="$HOME/night-shift/${_ns_repo}/.night-shift"
@@ -122,9 +114,8 @@ For each active worktree (non-main):
 If the branch name follows `feat/{N}-{slug}`, extract `{N}` as the linked Issue number.
 
 **Resolve the Validate verdict.** The phase above is inferred from file presence — a report
-existing does *not* mean `/validate` ran or passed. Since the plan-archive commit now embeds an
-auditable result block (see `chore(validate): embed gate/E2E result block`), read the real verdict
-from that worktree's git log:
+existing does *not* mean `/validate` ran or passed. The plan-archive commit carries the gate/E2E
+result block, so read the real verdict from that worktree's git log:
 
 ```bash
 git -C {worktree-path} log -1 --grep='plan on green gate' --format='%B'

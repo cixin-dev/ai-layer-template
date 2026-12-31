@@ -1,5 +1,7 @@
 # `/finish` is a standalone command, not a fork of `superpowers:finishing-a-development-branch`
 
+**Status:** Decision stands. No `/finish` command exists now; `/clean-worktree` does this job.
+
 The `/finish` command was written from scratch rather than wrapping or forking the upstream
 `superpowers:finishing-a-development-branch` skill. The upstream skill's Option 1 (merge the
 feature branch into the base locally) directly violates the never-commit-to-main invariant from

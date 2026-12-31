@@ -22,7 +22,7 @@ Resolve which plan to validate via a three-tier contract:
 | Input | Action |
 |-------|--------|
 | Plan path given (`$ARGUMENTS`) | Use it directly; read its E2E section |
-| Blank | Infer from current branch `feat/{NN}-{slug}`: try `.agents/plans/{slug}.plan.md`, then fall back to `.agents/plans/completed/{slug}.plan.md` (a re-validation after a prior pass) |
+| Blank | Infer from current branch `feat/{NN}-{slug}` or `feat/{slug}`: try `.agents/plans/{slug}.plan.md`, then fall back to `.agents/plans/completed/{slug}.plan.md` (a re-validation after a prior pass) |
 | No plan found | Run the mechanical gate only; state "no plan — E2E skipped" |
 
 **Files are the only durable source.** Never infer E2E steps from the conversation — only
@@ -69,24 +69,20 @@ E2E plan section. A runbook/operator-card grounding block is free-floating prose
    check-command block in those files, actually execute the known-good **and** known-bad
    cases. Treat any pasted `# → observed:` as **unverified until reproduced**.
 3. **Prove the known-bad executed — don't infer it from output.** Requiring the two outputs
-   to *differ* is not enough: #81's cases diverged (`62 → (empty)`) yet were forged — the
-   known-bad's empty output came from an exec-failure (broken shebang → rc 127) that
-   `|| true`/`2>/dev/null` swallowed, coinciding with its *expected* value while never
-   running. So assert the known-bad actually **ran**: run the fake directly and confirm a
-   real return code (rc 0, not 127), not just that its output looks right. A case that reaches
-   its expected result by never executing is **forged**, however the two outputs compare.
+   to *differ* is not enough: an exec-failure (broken shebang → rc 127) swallowed by `|| true`
+   or `2>/dev/null` can produce the *expected* value without ever running. Run the fake directly
+   and confirm a real return code (rc 0, not 127), not just that its output looks right. A case
+   that reaches its expected result by never executing is **forged**, however the two outputs
+   compare.
 4. **Launch/operational commands count too — a missing grounding block is the finding.** A
    start/cron/daemon command block is not exempt just because it carries no `# → observed:`
-   line; its *absence* is the miss (§4 of the loop runbook shipped an unguarded `*/5` cron
-   exactly this way). Any command a scheduler re-enters (a cron `drain`) must carry its
-   concurrency guard — `flock` for a tick that can outlast its interval — **and** a grounding
-   block proving the guard no-ops on contention; re-run that block here like any check.
+   line. Any command a scheduler re-enters (a cron `drain`) must carry its concurrency guard —
+   `flock` for a tick that can outlast its interval — **and** a grounding block proving the
+   guard no-ops on contention; re-run that block here like any check.
 
 **FAIL the gate** if any documented check cannot be re-run, does not flip, can't prove the
 known-bad actually executed, or a launch/operational command lacks its re-entrancy guard and a
-re-run grounding block. This is the mechanical enforcement of the Verification-led rule — prose forbade
-shipping unrun checks twice (retroactives `verify-check-commands`, `validate-reexec-operator-checks`)
-and it still recurred, so the gate now re-executes rather than trusting the page.
+re-run grounding block. This phase is the mechanical enforcement of the Verification-led rule.
 
 ## Phase 4 — Report
 
@@ -105,7 +101,7 @@ Overall:   PASS / FAIL
   archive carries verifiable evidence it was a Validate-session pass. The subject line alone
   cannot distinguish a legitimate archive from an implementer self-archiving in the implement
   flow (both read "archive … on green gate"); the embedded gate/E2E results can — a reviewer
-  reads them straight from `git log`, and a bare subject with no block is now the smell.
+  reads them straight from `git log`. A bare subject with no block is a red flag.
   ```
   git commit -m "docs(plan): archive {slug} plan on green gate" -m "$(cat <<'EOF'
   Validate session result:
@@ -116,8 +112,8 @@ Overall:   PASS / FAIL
   EOF
   )"
   ```
-  Fill the block with the **actual** Phase 4 results, never a template — a fabricated PASS is
-  now a visible lie in the history, not an ambiguous default. This is the point a plan becomes
+  Fill the block with the **actual** Phase 4 results, never a template: a fabricated PASS is a
+  false record in the history. This is the point a plan becomes
   "completed" (a green gate, not implementation's end); the squash-merge carries
   `completed/{slug}.plan.md` into main. If the plan was already resolved from `completed/`
   (a re-validation), it is already archived — skip the move. Then the tree is ready for human
@@ -162,7 +158,7 @@ On PASS:
    only language bridge — but the floor applies to every PR, not just canonical-doc ones.
 3. **Share the PR URL** with reviewers.
 4. **Signal PASS** (best-effort — never gate the PR flow on it):
-   `bash .claude/hooks/notify.sh pass "Validate PASS" "{branch}: PR ready"`. This rings the
+   `bash ~/.claude/hooks/notify.sh pass "Validate PASS" "{branch}: PR ready"`. This rings the
    bell — flagging the agent's tmux window, which tmux clears when you visit it — and, if a
    topic is configured, pushes to the operator's phone. PASS is emitted only here, in a real
    validate session — the deliberate asymmetry to the FAIL path, which the `validate_gate.py`

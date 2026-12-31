@@ -1,6 +1,7 @@
 # Enforce the validate gate by hook and split Validate into its own PIV step
 
-**Status:** Amends ADR-0005.
+**Status:** Amends ADR-0005. The hook install below is superseded by ADR-0012 (`sync.sh` copies
+hooks instead of symlinking them) and ADR-0029 (it wires a third entry, `harness_freshness.sh`).
 
 ## Decision
 

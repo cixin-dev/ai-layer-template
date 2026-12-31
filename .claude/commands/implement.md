@@ -39,8 +39,9 @@ be ahead of origin (every change flows through a branch + PR; see CLAUDE.md Do-n
 appear, the invariant was breached upstream: stop and surface them rather than silently pushing,
 since a local-only main commit becomes a divergence after the next squash-merge.
 
-Branch name: `feat/{N}-{slug}` when the plan carries an Issue number (the Issue's number plus
-a short slug); otherwise `feat/{plan-name}` (the plan file's kebab-case name).
+Branch name: `feat/{N}-{slug}` when the plan carries an Issue number; otherwise `feat/{slug}`.
+`{slug}` is the plan's file name without `.plan.md`, unchanged: `/validate` and the Night Shift
+find the plan from the branch name, so a shortened slug makes the plan look missing.
 
 ### Worktree isolation
 
@@ -113,9 +114,9 @@ change; never reach back into the main repo checkout). `/validate` archives it t
 `completed/` on a green gate. A plan is "completed" only once it passes validation, not when
 implementation ends, so archiving is Validate's job, not yours.
 
-**Norm — self-check before Phase 5 output.** This is a soft gate you honor, not a
-hook-enforced floor (the validate gate is the only hook-enforced floor; file existence here
-has no clean hook seam — see ADR-0009 for the distinction). Do not output Phase 5 until:
+**Self-check before Phase 5 output.** In a repo whose `.claude/validate.sh` runs `piv_check.sh`,
+a missing report fails the gate at session end; elsewhere nothing else checks it. Do not output
+Phase 5 until:
 - [ ] `.agents/reports/{plan-name}-report.md` exists
 
 If an Issue number was in the plan metadata, add a comment to the Issue (`gh issue comment {N}`)
