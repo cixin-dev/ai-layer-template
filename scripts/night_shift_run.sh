@@ -165,12 +165,13 @@ check_claude() {  # what the script will exec, whether it clears the floor, and 
 # Blocking. The return of each phase IS the phase-complete event. Each phase runs
 # in a fresh `claude -p` session (stdin /dev/null avoids the interactive wait).
 # The executor adds NO push/PR/notify of its own — /validate Phase 5 owns those.
-claude_run() {  # dir cmd N
+claude_run() {  # dir cmd N [note for the session]
   _claude_path_ver >/dev/null
   local out rc=0 t0=$SECONDS
   # The PR is the human gate, so deny the usual merge command. Not a full boundary: `gh -R … pr
   # merge` and `gh api` still get through.
   local args=(-p "$2" --output-format json --disallowedTools "Bash(gh pr merge *)")
+  [ -n "${4:-}" ] && args+=(--append-system-prompt "$4")
   out="$(cd "$1" && "$CLAUDE" "${args[@]}" < /dev/null)" || rc=$?
   jq -r '.earlier_results[]?, .result // empty' <<< "$out" 2>/dev/null || printf '%s\n' "$out"
   _log_usage "$3" "${2%% *}" "$rc" "$((SECONDS - t0))" "$out"
@@ -198,6 +199,14 @@ _plan_path_in() {  # dir slug
   fi
 }
 
+# A retry is a fresh session running the same command, and a red /validate leaves nothing in the
+# worktree. So hand it that session's text. Capped: one argument may not exceed 128 KiB.
+_retry_note() {  # N → the note, or "" on a first attempt
+  [ "$(bash "$STORE" get-attempts "$1")" -gt 0 ] || return 0
+  printf '%s\n\n' "This is a Night Shift retry: an earlier /validate on this branch left the gate red, so the work is not finished even where the plan or the report says it is. Work from what that session reported:"
+  tail -c 20000 "$(bash "$STORE" verdict-file "$1")" 2>/dev/null || true
+}
+
 dispatch() {  # decision N
   local decision="$1" n="$2" slug branch dir pp
   slug="$(resolve_slug "$n")"
@@ -213,14 +222,14 @@ dispatch() {  # decision N
       # run-implement: ROOT before worktree exists; retry-reimplement: worktree.
       dir="$(_artifact_root "$branch")"
       pp="$(_plan_path_in "$dir" "$slug")"
-      claude_run "$dir" "/implement ${pp}" "$n"
+      claude_run "$dir" "/implement ${pp}" "$n" "$(_retry_note "$n")"
       bash "$STORE" set-phase "$n" implement
       ;;
     run-validate)
       # The worktree once it exists (same root gather_snapshot reads), else the clone.
       dir="$(_artifact_root "$branch")"
       pp="$(_plan_path_in "$dir" "$slug")"
-      claude_run "$dir" "/validate ${pp}" "$n"
+      claude_run "$dir" "/validate ${pp}" "$n" | tee "$(bash "$STORE" verdict-file "$n")"
       bash "$STORE" set-phase "$n" validate
       ;;
     open-pr)
@@ -234,7 +243,7 @@ dispatch() {  # decision N
       local phase attempts
       phase="$(bash "$STORE" get-phase "$n")"
       attempts="$(bash "$STORE" get-attempts "$n")"
-      "$NOTIFY" fail "Night Shift escalation" "#${n}: ${phase} gate red after ${attempts} attempts — needs human triage" || true
+      "$NOTIFY" fail "Night Shift escalation" "#${n}: ${phase} gate red after ${attempts} attempts — needs human triage; last verdict: $(bash "$STORE" verdict-file "$n")" || true
       bash "$STORE" set-escalated "$n"
       ;;
     noop)

@@ -125,7 +125,7 @@ if [ "${SIM_MODE:-0}" = "1" ]; then
       fi ;;
   esac
 fi
-exit 0
+exit "${FAKE_RC:-0}"
 EOF
 chmod +x "$BIN/claude"
 export NIGHT_SHIFT_CLAUDE="$BIN/claude"
@@ -354,6 +354,47 @@ assert_contains "$log_rp" "cwd=$WT_RP"    "(B-replan) retry-replan runs in the w
 assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST_RP" bash "$SCRIPT_DIR/loop_state.sh" get-phase 61)" \
           "plan" "(B-replan) retry-replan records phase=plan"
 
+# A retry fixture: a worktree on feat/61-foo with a committed plan and one red gate. Sets R WT ST PLAN.
+mkretry() {  # name
+  R="$(mkrepo)"; WT="$WORK/wt-$1"; ST="$WORK/state-$1"; PLAN="$WT/.agents/plans/foo.plan.md"
+  git -C "$R" worktree add -q -b feat/61-foo "$WT"
+  mkdir -p "$WT/.agents/plans"; echo "old plan" > "$PLAN"
+  git -C "$WT" add -A; git -C "$WT" commit -qm "docs(plan): add foo plan"
+  NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" set-phase 61 validate
+  NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" incr-attempts 61 >/dev/null
+  echo "E2E: FAIL — check-xyz exits 1" > "$ST/61.verdict"
+}
+phase_of() { NIGHT_SHIFT_STATE_DIR="$1" bash "$SCRIPT_DIR/loop_state.sh" get-phase 61; }
+
+# (B-verdict) /validate's text is kept for the retry, and only a retry is given it.
+mkretry b-verdict; AL="$WORK/args-b-verdict"
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_JSON='{"result":"E2E: FAIL — check-abc exits 7"}' \
+  bash "$RUN" dispatch run-validate 61 >/dev/null
+for d in retry-reimplement run-implement; do   # run-implement is what follows a re-plan
+  NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" ARGS_LOG="$AL" bash "$RUN" dispatch "$d" 61
+  assert_contains "$(cat "$AL")" "check-abc exits 7" "(B-verdict) $d is given the failing check"
+done
+assert_not_contains "$(cat "$AL")" "check-xyz" "(B-verdict) only the latest verdict is handed over"
+for d in run-plan run-implement; do
+  NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b-first" ARGS_LOG="$AL" bash "$RUN" dispatch "$d" 61
+  assert_not_contains "$(cat "$AL")" "--append-system-prompt" "(B-verdict) first-attempt $d carries no note"
+done
+
+# (B-verdict-big) a verdict longer than one argv string may be (128 KiB) still starts the session.
+mkretry b-big; AL="$WORK/args-b-big"
+{ head -c 200000 /dev/zero | tr '\0' x; echo; echo "check-last exits 9"; } > "$ST/61.verdict"
+RC=0; NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" ARGS_LOG="$AL" \
+  bash "$RUN" dispatch retry-reimplement 61 || RC=$?
+assert_eq "$RC" "0" "(B-verdict-big) the session starts"
+assert_contains "$(tail -c 500 "$AL" 2>/dev/null)" "check-last exits 9" "(B-verdict-big) keeps the end of the text"
+
+# (B-validate-rc) a crashed /validate is not recorded: its rc survives the pipe that keeps the text.
+mkretry b-rc; NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" set-phase 61 implement
+RC=0; NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_RC=7 \
+  bash "$RUN" dispatch run-validate 61 >/dev/null || RC=$?
+assert_eq "$RC" "7" "(B-validate-rc) the session's rc propagates"
+assert_eq "$(phase_of "$ST")" "implement" "(B-validate-rc) phase not recorded"
+
 # (B-escalate) escalate → notify(fail, phase+attempts), set-escalated; no claude, no pr.
 R="$(mkrepo)"; git -C "$R" branch feat/61-foo
 WT_ESC2="$WORK/wt-b-esc"; git -C "$R" worktree add -q "$WT_ESC2" feat/61-foo
@@ -372,6 +413,7 @@ nlog_esc2="$(cat "$NLOG_ESC2")"
 assert_contains "$nlog_esc2"  "fail"     "(B-escalate) notify called with level=fail"
 assert_contains "$nlog_esc2"  "validate" "(B-escalate) notify message contains phase"
 assert_contains "$nlog_esc2"  "3"        "(B-escalate) notify message contains attempt count"
+assert_contains "$nlog_esc2"  "$ST_ESC2/61.verdict" "(B-escalate) notify message says where the last verdict is"
 assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST_ESC2" bash "$SCRIPT_DIR/loop_state.sh" get-escalated 61)" \
           "1" "(B-escalate) set-escalated marker written"
 assert_eq "$(cat "$CLOG_ESC2")" "" "(B-escalate) no claude invocation on escalate"
