@@ -78,6 +78,7 @@ ai-layer-template/
 │   ├── unsync.sh                   # inverse of sync.sh — clean teardown
 │   ├── piv_check.sh                # gate: plan is the first commit, report exists
 │   ├── exec_bit_check.sh           # gate: every tracked *.sh is executable
+│   ├── command_args_check.sh       # gate: no bare $0, $1 in command/skill files
 │   ├── worktree_path.sh            # resolve a worktree by exact branch
 │   ├── loop_state.sh               # Night Shift per-task state store
 │   └── night_shift_{loop,run,decide}.sh   # Night Shift loop, executor, decider

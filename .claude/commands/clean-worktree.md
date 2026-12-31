@@ -66,10 +66,10 @@ the main repo as the working directory.
 2. `git pull` — bring main up to date with the squash-merged commit.
 3. Find the worktree path:
    ```
-   git worktree list --porcelain | awk -v ref="refs/heads/{branch}" '/^worktree /{p=substr($0,10)} $0=="branch " ref{print p; exit}'
+   git worktree list --porcelain | grep -xF -B2 "branch refs/heads/{branch}" | sed -n 's/^worktree //p'
    ```
-   This matches the branch **exactly**. Do **not** use `grep -A2 "branch refs/heads/{branch}"`
-   instead: in porcelain the `branch` line is the *last* line of an entry, so scanning forward
+   This matches the branch **exactly** and looks **backward** (`-B2`). Do **not** change it to
+   `-A2`: in porcelain the `branch` line is the *last* line of an entry, so scanning forward
    returns the *next* worktree's path. The command is inlined because this file runs in every
    repo, and `scripts/worktree_path.sh` is not synced to them. If it prints an error, **STOP and
    report**; skip steps 4–4b only when it succeeds and prints nothing.

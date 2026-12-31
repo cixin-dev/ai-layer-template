@@ -88,8 +88,8 @@ siblings are present.
 
 **Promotion note** — this stays documentation until it has been run manually ~3 times.
 Only then consider commandifying it, per CLAUDE.md's promote-after-three rule and ADR-0005's
-shape test (a long interactive multi-session workflow leans skill, not a one-shot `$ARGUMENTS`
-command — so even at promotion time it is not obviously a command).
+shape test (a long interactive multi-session workflow leans skill, not a one-shot command
+with arguments — so even at promotion time it is not obviously a command).
 
 ## When NOT to use
 
