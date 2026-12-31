@@ -26,7 +26,7 @@
 #   NIGHT_SHIFT_STOP_FILE     (default: $STATE_DIR/stop)     kill switch sentinel
 #   NIGHT_SHIFT_CONCURRENCY   (default: 1)                   serial dial (v1 only)
 #   NIGHT_SHIFT_MAX_POLLS     (default: "")                  empty = unbounded
-#   NIGHT_SHIFT_NOTIFY        (default: .claude/hooks/notify.sh)  sync-refusal alert
+#   NIGHT_SHIFT_NOTIFY        (default: .claude/hooks/notify.sh)  operator alerts
 #   NIGHT_SHIFT_SYNC          (default: 1)                   0 = skip the per-pass clone
 #                                                            sync (tests/dry-runs outside the clone)
 set -euo pipefail
@@ -48,6 +48,7 @@ STORE="$SCRIPT_DIR/loop_state.sh"          # sibling loop-state script (night_sh
 NOTIFY="${NIGHT_SHIFT_NOTIFY:-$SCRIPT_DIR/../.claude/hooks/notify.sh}"
 SYNC="${NIGHT_SHIFT_SYNC:-1}"
 SYNC_MARK="$NIGHT_SHIFT_STATE_DIR/sync-refused"   # refusal-streak marker (notify once)
+SPAWN_MARK="$NIGHT_SHIFT_STATE_DIR/spawner-refused"   # same, for a missing/stale claude
 
 # --- selection seams ---------------------------------------------------------
 
@@ -57,7 +58,7 @@ _candidates_tsv() {
     --state open \
     --json number,labels \
     --jq '.[] | [.number, ([.labels[].name] | join(","))] | @tsv' \
-    2>/dev/null || true
+    || echo "select: gh issue list failed (rc=$?) — queue state unknown, NOT empty" >&2
 }
 
 _terminal_for() {  # N → exit 0 if already terminal (PR open or escalated)
@@ -83,6 +84,18 @@ select_issue() {
     printf '%s\n' "$n"
     return 0
   done < <(_candidates_tsv | sort -n)
+}
+
+_still_offered() {  # N → exit 0 if listed without the claim label (the next pass re-selects it)
+  local num labels rc=1
+  while IFS=$'\t' read -r num labels; do
+    [ "$num" = "$1" ] || continue
+    case ",$labels," in
+      *",$CLAIM_LABEL,"*) ;;
+      *) rc=0 ;;
+    esac
+  done < <(_candidates_tsv)
+  return "$rc"
 }
 
 # --- loop helpers ------------------------------------------------------------
@@ -155,6 +168,14 @@ _sync_refused() {
   "$NOTIFY" fail "Night Shift sync refused" "$ROOT: $1 — no dispatch until main can fast-forward" || true
 }
 
+# _spawner_refused — same contract as _sync_refused: loud every pass, one push per streak.
+_spawner_refused() {
+  echo "spawner: REFUSED — no dispatch until 'night_shift_run.sh check-claude' passes" >&2
+  [ -f "$SPAWN_MARK" ] && return 0
+  mkdir -p "$NIGHT_SHIFT_STATE_DIR" && : > "$SPAWN_MARK"
+  "$NOTIFY" fail "Night Shift spawner refused" "$ROOT: claude missing or below the floor — run night_shift_run.sh check-claude" || true
+}
+
 # --- subcommands -------------------------------------------------------------
 
 drain() {
@@ -169,7 +190,7 @@ drain() {
     [ "$sync_rc" -eq 0 ] || return 0
   fi
   _gc_closed_states                    # poll-time GC of closed-Issue loop state (#97)
-  local dispatched=""
+  local dispatched="" t0 outcome
   while :; do
     if _stopped; then
       echo "kill switch: $STOP_FILE present — stopping"
@@ -194,13 +215,33 @@ drain() {
       fi
       return 0
     fi
-    echo "dispatch: #$n"
-    rc=0
-    "$RUN" "$n" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-      echo "executor rc=$rc for #$n — task left claimed; continuing" >&2
+    # The executor checks its spawner only after claiming, so a bad binary would strand every
+    # ready Issue in turn. Ask first, while nothing is claimed.
+    if ! "$RUN" check-claude >/dev/null; then
+      _spawner_refused
+      return 0
     fi
+    rm -f "$SPAWN_MARK"
+    echo "dispatch: #$n"
+    rc=0; t0=$SECONDS
+    "$RUN" "$n" || rc=$?
     dispatched="${dispatched:+$dispatched,}$n"
+    case "$rc" in
+      0) outcome="ok" ;;
+      3) outcome="capped" ;;             # MAX_ITERS stopped it: neither finished nor failed
+      *) outcome="failed" ;;
+    esac
+    echo "finished: #$n — $outcome, executor rc=$rc, $((SECONDS - t0))s"
+    [ "$rc" -eq 0 ] && continue
+    # Claim never stuck → re-selected next pass; the no-progress path above owns it (#84).
+    _still_offered "$n" && continue
+    # Every later pass skips a claimed Issue, so this is the only point that can report it.
+    "$NOTIFY" fail "Night Shift task stuck" "#$n: $outcome (executor rc=$rc) — left $CLAIM_LABEL; triage, then remove the label to re-offer" || true
+    # 3 and 4 are the executor's verdict on this Issue. Anything else came from the session or
+    # its environment (login, usage limit, crash) and would strand the next Issue the same way.
+    case "$rc" in 3|4) continue ;; esac
+    echo "executor rc=$rc is not a verdict on #$n — ending drain pass before another Issue is claimed" >&2
+    return 0
   done
 }
 

@@ -52,6 +52,8 @@ cat > "$BIN/gh" << 'GHEOF'
 [ -n "${TIMELINE:-}" ] && echo "gh $*" >> "$TIMELINE"
 case "$1 $2" in
   "issue list")
+    # FAKE_GH_FAIL — model an auth/network failure (non-zero, nothing on stdout)
+    [ "${FAKE_GH_FAIL:-0}" = "1" ] && { echo "gh: fake failure" >&2; exit 4; }
     # emit FAKE_GH_TSV lines; add in-progress when pre-claimed or dynamically claimed
     while IFS=$'\t' read -r num labels; do
       [ -z "$num" ] && continue
@@ -82,7 +84,8 @@ chmod +x "$BIN/gh"
 # --- fake RUN (executor) -----------------------------------------------------
 # Responds to `snapshot <N>`: emits PR_OPEN and ESCALATED from marker files.
 # On `run <N>` (or bare `<N>`): marks the issue terminal and logs to TIMELINE.
-# FAKE_RUN_FAIL_N — if set, returns exit 4 for that issue number (failure path).
+# FAKE_RUN_FAIL_N — if set, returns exit FAKE_RUN_RC (default 4) for that issue number.
+# FAKE_SPAWNER_BAD — if 1, `check-claude` refuses with rc 5.
 cat > "$BIN/run" << 'RUNEOF'
 #!/usr/bin/env bash
 [ -n "${TIMELINE:-}" ] && echo "run $*" >> "$TIMELINE"
@@ -94,6 +97,9 @@ case "$cmd" in
     [ -f "${RUN_STATE:-}/pr-open-$n"  ] && pr=1
     [ -f "${RUN_STATE:-}/escalated-$n" ] && esc=1
     printf 'PR_OPEN=%s\nESCALATED=%s\n' "$pr" "$esc"
+    ;;
+  check-claude)
+    [ "${FAKE_SPAWNER_BAD:-0}" = "1" ] && exit 5
     ;;
   *)
     # bare number or "run N"
@@ -107,7 +113,7 @@ case "$cmd" in
     if [ "${FAKE_RUN_FAIL_N:-}" = "$n" ]; then
       # failure: write claimed marker (executor kept in-progress); no pr-open
       [ -n "${RUN_STATE:-}" ] && : > "${RUN_STATE}/claimed-$n"
-      exit 4
+      exit "${FAKE_RUN_RC:-4}"
     fi
     # success: mark terminal (pr-open); clear any claimed marker
     if [ -n "${RUN_STATE:-}" ]; then
@@ -200,6 +206,14 @@ got="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
        bash "$LOOP" select 2>&1)"
 assert_eq "$got" "" "(S4) empty ready set → empty output"
 
+# (S5) gh failure → says so; must not read as an empty queue (S4 is the known-good: silent).
+RC=0
+got="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
+       RUN_STATE="$RS4" NIGHT_SHIFT_STATE_DIR="$ST4" FAKE_GH_FAIL=1 \
+       bash "$LOOP" select 2>&1)" || RC=$?
+assert_eq "$RC" "0" "(S5) gh failure → select still exits 0"
+assert_contains "$got" "gh issue list failed (rc=4)" "(S5) gh failure is reported with its rc"
+
 # =============================================================================
 # Slice D — drain
 # =============================================================================
@@ -283,6 +297,52 @@ run62_d4="$(grep -c '^run 62$' "$TL_D4" || echo 0)"
 assert_eq "$run62_d4" "1" "(D4) stuck issue 62 dispatched exactly once (H1 bound preserved)"
 run63_d4="$(grep -c '^run 63$' "$TL_D4" || echo 0)"
 assert_eq "$run63_d4" "1" "(D4) higher issue 63 dispatched once (would be 0 pre-fix — starved)"
+
+# drain_case NAME [VAR=val…] — one drain over ready 62 + 63; sets RC, OUT, TL, NL.
+drain_case() {
+  local name="$1"; shift
+  TL="$WORK/tl-$name"; NL="$WORK/notify-$name"
+  mkdir -p "$WORK/state-$name" "$WORK/run-$name"; : > "$TL"; : > "$NL"
+  RC=0
+  OUT="$(env NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
+             NIGHT_SHIFT_SLEEP="$BIN/fakesleep" NOTIFY_LOG="$NL" \
+             RUN_STATE="$WORK/run-$name" NIGHT_SHIFT_STATE_DIR="$WORK/state-$name" TIMELINE="$TL" \
+             FAKE_GH_TSV="$(printf '62\tready-for-agent\n63\tready-for-agent')" "$@" \
+             timeout 20 bash "$LOOP" drain 2>&1)" || RC=$?
+}
+
+# (D5) rc 3 → recorded as capped, one push, and the queue goes on.
+drain_case d5 FAKE_RUN_FAIL_N=62 FAKE_RUN_RC=3
+assert_eq "$RC" "0" "(D5) capped run → drain exits 0"
+assert_contains "$OUT" "finished: #62 — capped, executor rc=3" "(D5) capped is its own outcome"
+assert_contains "$(cat "$NL")" "Night Shift task stuck #62: capped" "(D5) stuck Issue is pushed"
+assert_eq "$(wc -l < "$NL" | tr -d ' ')" "1" "(D5) exactly one push"
+assert_contains "$(cat "$TL")" "run 63" "(D5) a capped Issue does not end the pass"
+
+# (D6) session-level failure (rc 1) → one push, pass ends, 63 is not claimed.
+drain_case d6 FAKE_RUN_FAIL_N=62 FAKE_RUN_RC=1
+assert_eq "$RC" "0" "(D6) session failure → drain exits 0"
+assert_contains "$OUT" "is not a verdict on #62" "(D6) reason for ending the pass is logged"
+assert_eq "$(wc -l < "$NL" | tr -d ' ')" "1" "(D6) exactly one push"
+assert_not_contains "$(cat "$TL")" "run 63" "(D6) next Issue left unclaimed"
+
+# (D7) failure whose claim never stuck → no push (it would repeat every poll), queue goes on.
+drain_case d7 FAKE_RUN_FAIL_NOCLAIM_N=62
+assert_eq "$(cat "$NL")" "" "(D7) unclaimed failure is not pushed"
+assert_contains "$(cat "$TL")" "run 63" "(D7) unclaimed failure does not end the pass (#84)"
+
+# (D8) bad spawner → nothing dispatched, one push per streak; recovery clears the marker.
+drain_case d8 FAKE_SPAWNER_BAD=1
+assert_eq "$RC" "0" "(D8) bad spawner → drain exits 0"
+assert_contains "$OUT" "spawner: REFUSED" "(D8) refusal is loud"
+assert_not_contains "$OUT" "dispatch:" "(D8) nothing dispatched, so nothing claimed"
+assert_contains "$(cat "$NL")" "Night Shift spawner refused" "(D8) first refusal is pushed"
+drain_case d8 FAKE_SPAWNER_BAD=1
+assert_eq "$(cat "$NL")" "" "(D8) second refused pass stays quiet"
+drain_case d8
+assert_contains "$OUT" "dispatch: #62" "(D8) recovered pass dispatches"
+[ -f "$WORK/state-d8/spawner-refused" ] && d8_m=present || d8_m=gone
+assert_eq "$d8_m" "gone" "(D8) recovery clears the refusal marker"
 
 # =============================================================================
 # Slice G — poll-time GC of closed-Issue loop state (drain sweep, #97)
