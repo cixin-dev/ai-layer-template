@@ -458,6 +458,17 @@ AL="$WORK/args-b7"
 NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b7" ARGS_LOG="$AL" bash "$RUN" dispatch run-plan 61
 assert_contains "$(cat "$AL")" "Bash(gh pr merge *)" "(B7) merge denied on the command line"
 
+# (B8) is_error with rc 0 is a failed session: non-zero, and the phase is not recorded.
+ST="$WORK/state-b8"; RC=0
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_JSON='{"result":"limit reached","is_error":true}' \
+  bash "$RUN" dispatch run-plan 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC" "1" "(B8) is_error → exit 1"
+assert_eq "$(phase_of "$ST")" "" "(B8) phase not recorded"
+RC=0   # known-good: the same result without the error is a finished phase
+NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_JSON='{"result":"plan written","is_error":false}' \
+  bash "$RUN" dispatch run-plan 61 >/dev/null 2>&1 || RC=$?
+assert_eq "$RC $(phase_of "$ST")" "0 plan" "(B8) is_error false → recorded"
+
 # =============================================================================
 # Slice C — drive loop + claim gate + selection
 # =============================================================================

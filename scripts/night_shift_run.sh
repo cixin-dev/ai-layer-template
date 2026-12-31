@@ -175,6 +175,8 @@ claude_run() {  # dir cmd N [note for the session]
   out="$(cd "$1" && "$CLAUDE" "${args[@]}" < /dev/null)" || rc=$?
   jq -r '.earlier_results[]?, .result // empty' <<< "$out" 2>/dev/null || printf '%s\n' "$out"
   _log_usage "$3" "${2%% *}" "$rc" "$((SECONDS - t0))" "$out"
+  # Do not rely on the exit code alone: a failed session can also say so only in its result.
+  [ "$rc" -eq 0 ] && jq -e '.is_error == true' <<< "$out" >/dev/null 2>&1 && rc=1
   return "$rc"
 }
 
