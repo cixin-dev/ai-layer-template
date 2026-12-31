@@ -53,7 +53,8 @@ assert_rc() {
 run() {
   RC=0
   OUT="$(printf '{"hook_event_name":"SessionStart"}' \
-    | CLAUDE_HOME="$CLAUDE_HOME_DIR" HARNESS_FRESHNESS_FETCH_MINUTES="$FETCH_MINUTES" \
+    | HOME="${HOOK_HOME:-$HOME}" CLAUDE_HOME="$CLAUDE_HOME_DIR" \
+      HARNESS_FRESHNESS_FETCH_MINUTES="$FETCH_MINUTES" \
       PATH="${HOOK_PATH:-$PATH}" bash "$HOOK" "$@" 2>&1)" || RC=$?
 }
 
@@ -186,6 +187,12 @@ assert_contains "$OUT" "dangling symlink: $CLAUDE_HOME_DIR/skills/gone" "test(7)
 
 # --- (8) hook copy stale: source changed (committed, so the tree stays clean) ---
 setup_fixture
+mkdir -p "$SEED/scripts"
+printf '#!/usr/bin/env bash\n' > "$SEED/scripts/sync.sh"
+git -C "$SEED" add scripts/sync.sh
+git -C "$SEED" commit -q -m "add sync.sh"
+git -C "$SEED" push -q origin main
+git -C "$SRC" pull -q
 echo '# newer' >> "$SRC/.claude/hooks/h.py"
 git -C "$SRC" commit -q -am "hook change"
 run --strict
@@ -193,13 +200,39 @@ assert_rc "$RC" 1 "test(8): stale hook copy --strict exits 1"
 assert_contains "$OUT" "hook copy stale: $CLAUDE_HOME_DIR/hooks/h.py" "test(8): names the stale copy"
 assert_contains "$OUT" "run bash $SRC/scripts/sync.sh" "test(8): names the source repo's sync script by absolute path"
 
-# --- (9) hook copy missing ---
-setup_fixture
+# --- (9) hook copy missing (with scripts/sync.sh) ---
 rm "$CLAUDE_HOME_DIR/hooks/h.py"
 run --strict
 assert_rc "$RC" 1 "test(9): missing hook copy --strict exits 1"
 assert_contains "$OUT" "hook copy missing: $CLAUDE_HOME_DIR/hooks/h.py" "test(9): names the missing copy"
 assert_contains "$OUT" "run bash $SRC/scripts/sync.sh" "test(9): names the source repo's sync script by absolute path"
+
+# --- (9b) hook copy missing in a repo WITHOUT scripts/sync.sh → manual copy remedy ---
+setup_fixture
+rm "$CLAUDE_HOME_DIR/hooks/h.py"
+run --strict
+assert_rc "$RC" 1 "test(9b): missing hook copy without sync.sh --strict exits 1"
+assert_contains "$OUT" "hook copy missing: $CLAUDE_HOME_DIR/hooks/h.py" "test(9b): names the missing copy"
+assert_not_contains "$OUT" "scripts/sync.sh" "test(9b): never points to nonexistent sync.sh"
+
+# --- (9c) hook copy is a symlink instead of a real file (ADR-0012) ---
+setup_fixture
+ln -sf "$SRC/.claude/hooks/h.py" "$CLAUDE_HOME_DIR/hooks/h.py"
+run --strict
+assert_rc "$RC" 1 "test(9c): symlinked hook copy --strict exits 1"
+assert_contains "$OUT" "hook copy is symlink: $CLAUDE_HOME_DIR/hooks/h.py" "test(9c): flags symlinked hook copy"
+
+# --- (9d) hook copy lost executable bit while source is executable ---
+setup_fixture
+chmod +x "$SRC/.claude/hooks/h.py"
+git -C "$SRC" commit -q -am "chmod +x h.py" || true
+chmod -x "$CLAUDE_HOME_DIR/hooks/h.py"
+run --strict
+assert_rc "$RC" 1 "test(9d): non-executable hook copy --strict exits 1"
+assert_contains "$OUT" "hook copy not executable: $CLAUDE_HOME_DIR/hooks/h.py" "test(9d): flags non-executable hook copy"
+chmod +x "$CLAUDE_HOME_DIR/hooks/h.py"
+run --strict
+assert_rc "$RC" 0 "test(9d): restoring +x makes hook copy fresh"
 
 # --- (12) PATH `claude` is not the local install: scripts and cron get the PATH one ---
 # A ~/.bashrc alias hid a root-owned npm-global 1.0.8 on PATH behind
@@ -222,6 +255,27 @@ HOOK_PATH="$TMPDIR_ROOT/goodbin:$PATH"
 run --strict
 assert_rc "$RC" 0 "test(13): PATH claude linked to the local install is fresh"
 unset HOOK_PATH
+
+# --- (13b) native installer ~/.local/bin/claude shadowed by stale PATH claude ---
+setup_fixture
+NATIVE_HOME="$TMPDIR_ROOT/native_home"
+mkdir -p "$NATIVE_HOME/.local/bin" "$NATIVE_HOME/.claude" "$TMPDIR_ROOT/stalebin_native"
+printf '#!/usr/bin/env bash\necho "2.1.358 (Claude Code)"\n' > "$NATIVE_HOME/.local/bin/claude"
+printf '#!/usr/bin/env bash\necho "1.0.8 (Claude Code)"\n'   > "$TMPDIR_ROOT/stalebin_native/claude"
+chmod +x "$NATIVE_HOME/.local/bin/claude" "$TMPDIR_ROOT/stalebin_native/claude"
+SAVED_CLAUDE_HOME_DIR="$CLAUDE_HOME_DIR"
+CLAUDE_HOME_DIR="$NATIVE_HOME/.claude"
+HOOK_HOME="$NATIVE_HOME"
+HOOK_PATH="$TMPDIR_ROOT/stalebin_native:$PATH"
+run --strict
+assert_rc "$RC" 1 "test(13b): stale PATH claude shadowing ~/.local/bin/claude --strict exits 1"
+assert_contains "$OUT" "$NATIVE_HOME/.local/bin/claude (2.1.358)" "test(13b): names the native local install"
+assert_contains "$OUT" "put $NATIVE_HOME/.local/bin first on PATH" "test(13b): names ~/.local/bin in remedy"
+HOOK_PATH="$NATIVE_HOME/.local/bin:$PATH"
+run --strict
+assert_rc "$RC" 0 "test(13b): PATH resolving to ~/.local/bin/claude is fresh"
+CLAUDE_HOME_DIR="$SAVED_CLAUDE_HOME_DIR"
+unset HOOK_HOME HOOK_PATH
 
 # --- (14) Skill-tool dependency missing: a linked skill calls a skill that is not linked ---
 # Hand-picked symlinks (ADR-0007) miss shared deps silently: grill-me / grill-with-docs /
@@ -279,6 +333,23 @@ run --strict
 assert_rc "$RC" 1 "test(17): command with missing skill dependency --strict exits 1"
 assert_contains "$OUT" "skill dependency missing: $CLAUDE_HOME_DIR/commands/bar.md calls the Skill tool with \"nowhere\"" "test(17): names the command and the missing dependency"
 
+# --- (17b) unrelated quoted lowercase words on a Skill tool line are NOT dependencies ---
+setup_fixture
+mkdir -p "$CLAUDE_HOME_DIR/skills/present"
+printf -- '---\nname: present\ndescription: model-invoked\n---\nbody\n' > "$CLAUDE_HOME_DIR/skills/present/SKILL.md"
+echo 'Call the Skill tool with "present" for vocabulary, and avoid "component", "service", or "boundary".' >> "$SRC/.claude/skills/foo/SKILL.md"
+git -C "$SRC" commit -q -am "foo mentions unrelated quoted words on Skill tool line"
+run --strict
+assert_rc "$RC" 0 "test(17b): unrelated quoted words on a Skill tool line are not false positives"
+
+# --- (17c) backtick-quoted Skill tool invocation is also checked ---
+setup_fixture
+printf 'Call the Skill tool with \x60missing-bt\x60 to build.\n' >> "$SRC/.claude/skills/foo/SKILL.md"
+git -C "$SRC" commit -q -am "foo calls backtick skill"
+run --strict
+assert_rc "$RC" 1 "test(17c): backtick-quoted missing skill dependency --strict exits 1"
+assert_contains "$OUT" "skill dependency missing: $CLAUDE_HOME_DIR/skills/foo/SKILL.md calls the Skill tool with \"missing-bt\"" "test(17c): catches backtick-quoted skill name"
+
 # --- (18) untracked plan draft on main is the /implement pickup state → not dirty ---
 # implement.md's pre-flight table names "only untracked files under .agents/plans/" as
 # Expected; (b) fired on it from its first session — a line the operator could only dismiss
@@ -287,9 +358,11 @@ assert_contains "$OUT" "skill dependency missing: $CLAUDE_HOME_DIR/commands/bar.
 setup_fixture
 mkdir -p "$SRC/.agents/plans"
 echo '# Plan: draft' > "$SRC/.agents/plans/draft.plan.md"
+echo '# Plan: 中文' > "$SRC/.agents/plans/中文計畫.plan.md"
+echo '# Plan: space' > "$SRC/.agents/plans/my draft.plan.md"
 run --strict
-assert_rc "$RC" 0 "test(18): untracked plan draft --strict exits 0"
-assert_not_contains "$OUT" "working tree dirty" "test(18): a plan draft is not dirty"
+assert_rc "$RC" 0 "test(18): untracked plan drafts (ASCII, UTF-8, spaces) --strict exits 0"
+assert_not_contains "$OUT" "working tree dirty" "test(18): plan drafts are not dirty"
 
 # --- (19) any other untracked file is still dirty (the exemption is exactly one path class) ---
 echo '# new' > "$SRC/.claude/commands/new.md"
@@ -306,6 +379,12 @@ assert_rc "$RC" 0 "test(10): empty user scope exits 0"
 # --- (11) unknown option → rc 2 (a typo must not pass as green) ---
 run --bogus
 assert_rc "$RC" 2 "test(11): unknown option exits 2"
+
+# --- (21) --help prints the full header including Usage and Env ---
+run --help
+assert_rc "$RC" 0 "test(21): --help exits 0"
+assert_contains "$OUT" "Usage: harness_freshness.sh" "test(21): --help includes Usage line"
+assert_contains "$OUT" "HARNESS_FRESHNESS_FETCH_TIMEOUT" "test(21): --help includes last Env line"
 
 if [ "$FAILURES" -eq 0 ]; then
   echo "All tests passed."
