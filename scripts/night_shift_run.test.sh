@@ -606,6 +606,21 @@ assert_eq "$(grep -c 'args=/' "$TL")" "1" "(C7) one session, not MAX_ITERS"
 assert_contains "$OUT" "blocked: #61 at /plan — main has uncommitted changes" "(C7) reason in the log"
 assert_not_contains "$(cat "$TL")" "--remove-label" "(C7) claim kept: a human has to look"
 
+# (C8) one red gate is one attempt, however often the retry after it is interrupted.
+mkretry c8; mkdir -p "$WT/.agents/reports"; : > "$WT/.agents/reports/foo-report.md"
+NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" clear 61
+NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" set-phase 61 validate
+TL="$WORK/tl-c8"; NL="$WORK/nlog-c8"; : > "$TL"; : > "$NL"; rcs=""
+for _ in 1 2 3; do
+  RC=0; NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_LABELS="ready-for-agent" TIMELINE="$TL" \
+    NOTIFY_LOG="$NL" NIGHT_SHIFT_NOTIFY="$BIN/notify" FAKE_RC=1 bash "$RUN" run 61 >/dev/null 2>&1 || RC=$?
+  rcs="$rcs$RC "
+done
+assert_eq "$rcs" "1 1 1 " "(C8) every interrupted retry fails"
+assert_eq "$(NIGHT_SHIFT_STATE_DIR="$ST" bash "$SCRIPT_DIR/loop_state.sh" get-attempts 61)" "1" "(C8) one red gate, one attempt"
+assert_eq "$(sed -n 's/.*args=\/\([a-z]*\) .*/\1/p' "$TL" | tr '\n' ' ')" "implement implement implement " "(C8) the same retry each time"
+assert_eq "$(cat "$NL")" "" "(C8) not escalated"
+
 # (C-fail) full failure-path drive: red gate → retry ladder → escalation → terminal no-op.
 # Validate never greens (SIM_FAIL_VALIDATE=1): plan+impl+val → red×1 (reimpl) →
 # val → red×2 (replan) → impl+val → red×3 (escalate) → noop. Second run is pure noop.
