@@ -289,6 +289,8 @@ NS_CLONE=$HOME/night-shift/ai-layer-template; T=$(mktemp -d); S=$(mktemp -d)
 
 ```bash
 NS_CLONE=$HOME/night-shift/ai-layer-template; BR=feat/$N-<slug>
+touch "$NS_CLONE/.night-shift/stop"                                  # quiesce again if the drain was resumed
+flock -n -E 75 ~/.night-shift-loop.lock true; echo "rc $?"         # rc 75: wait
 git ls-remote --heads origin "$BR"      # expect empty; if not, STOP and decide — never auto-delete
 gh issue close $N --comment "Throwaway probe fixture for #88 — closed unmerged."
 WT=$(git -C "$NS_CLONE" worktree list --porcelain | "$NS_CLONE/scripts/worktree_path.sh" "$BR")
