@@ -79,7 +79,8 @@ Phase 3, by `/validate`, and carries it to main via the PR's squash-merge.
    succeeds. The branch copy is now the single canonical source; deviations the implementer
    records into it (Phase 3 step 5) cannot diverge from a stale draft.
 4. **Idempotence guard** (for the "worktree already exists" row): if
-   `.agents/plans/{slug}.plan.md` is already tracked on the branch, skip the copy/commit.
+   `.agents/plans/{slug}.plan.md` is already tracked on the branch, skip the copy, and commit it
+   only if it has uncommitted changes (a re-plan rewrote it).
    If a main-repo draft still lingers, remove it only when identical to the branch copy;
    otherwise surface the difference to the user rather than silently picking one.
 

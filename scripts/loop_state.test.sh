@@ -118,7 +118,10 @@ assert_eq "$got" "0" "(n) no escalated key → default 0"
 
 # (o) clear removes the state file: write a phase, clear, get-phase empty + file gone
 bash "$STORE" set-phase task-o plan
+echo FAIL > "$(bash "$STORE" verdict-file task-o)"
 bash "$STORE" clear task-o
+[ -e "$NIGHT_SHIFT_STATE_DIR/task-o.verdict" ] && exists=yes || exists=no
+assert_eq "$exists" "no" "(o) clear removes the kept /validate verdict"
 got=$(bash "$STORE" get-phase task-o)
 assert_eq "$got" "" "(o) clear → get-phase empty"
 [ -e "$NIGHT_SHIFT_STATE_DIR/task-o.state" ] && exists=yes || exists=no
