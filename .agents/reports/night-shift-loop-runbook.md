@@ -239,15 +239,34 @@ The loop idles (polling every `POLL_INTERVAL` seconds) when the queue is empty. 
 
 - **Stuck task** (executor left `in-progress`): one `Night Shift task stuck` push, then
   `select_issue` skips it. If the executor's rc is not 3 or 4, the pass also ends there, so a
-  usage limit, or a login that dies mid-run, strands one Issue per poll, not the whole queue. Un-stick by human
+  login that dies mid-run strands one Issue per poll, not the whole queue. Un-stick by human
   triage — fix the underlying issue, then `gh issue edit N --remove-label in-progress` to
   re-offer it.
 - **Blocked session** (executor rc 7, pushed as `blocked`): the session said it could not finish, e.g.
   the clone's `main` has uncommitted changes. The reason is a comment on the Issue and a `blocked:`
   line in the log. The pass ends there, because the next Issue would likely hit the same thing. Fix the
   cause **before** removing `in-progress`; the same phase then runs again.
-  A blocked *retry* has used up its attempt, like any retry that died; `loop_state.sh clear N` resets
-  the count.
+  A blocked or crashed *retry* runs again without using up another attempt: only a red `/validate`,
+  or a re-plan that wrote no new plan, counts.
+- **Usage limit** (executor rc 8, one `Night Shift usage limit` push per limit): nothing to do. The
+  Issue goes back in the queue, and every pass logs `usage limit: no session before <time>` until the
+  30 min wait is over. The next pass then tries the same phase again, and waits again if the limit still
+  holds. To try sooner, `rm "$NS_CLONE/.night-shift/usage-limit"`. To change the wait, set
+  `NIGHT_SHIFT_LIMIT_WAIT` (seconds).
+
+  **Grounding evidence** (fake `gh` and executor from §3, zero credit):
+  ```bash
+  LIMDIR=$(mktemp -d); echo $(( $(date +%s) + 600 )) > "$LIMDIR/usage-limit"
+  limit_probe() {
+    NIGHT_SHIFT_SYNC=0 NIGHT_SHIFT_GH="$PROBEDIR/gh-good" NIGHT_SHIFT_RUN="$PROBEDIR/run" \
+      NIGHT_SHIFT_STATE_DIR="$LIMDIR" bash scripts/night_shift_loop.sh drain > "$LIMDIR/out" 2>&1
+    echo "rc=$? dispatched=$(grep -c 'dispatch: #62' "$LIMDIR/out") waiting=$(grep -c 'usage limit: no session before' "$LIMDIR/out")"
+  }
+  limit_probe                                  # known-bad: the wait is not over
+  # → observed: rc=0 dispatched=0 waiting=1  ✓
+  rm "$LIMDIR/usage-limit"; limit_probe        # known-good: the file is gone
+  # → observed: rc=0 dispatched=1 waiting=0  ✓
+  ```
 - **Escalated task** (carries the `ESCALATED` marker + no `in-progress`, no open PR): also
   excluded by the terminal check. Clear via `loop_state.sh` + relabel `ready-for-agent` to
   re-try after human intervention.
