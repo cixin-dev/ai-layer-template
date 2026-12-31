@@ -209,6 +209,18 @@ _retry_note() {  # N → the note, or "" on a first attempt
 
 _sum() { cksum < "$1" 2>/dev/null || true; }  # file → checksum ("" if missing)
 
+# /implement does not commit a plan that is already tracked, so a rewritten one is committed here.
+# Only on the task's own branch: without a worktree, `dir` is the clone's main checkout.
+_commit_replan() {  # dir branch plan-path
+  if [ "$(git -C "$1" branch --show-current 2>/dev/null)" != "$2" ]; then
+    echo "re-plan: $1 is not on $2 — $3 left uncommitted" >&2
+    return 0
+  fi
+  git -C "$1" add -- "$3"
+  git -C "$1" diff --cached --quiet -- "$3" \
+    || git -C "$1" commit -q -m "docs(plan): re-plan $(basename "$3" .plan.md)" -- "$3"
+}
+
 dispatch() {  # decision N
   local decision="$1" n="$2" slug branch dir pp before after
   slug="$(resolve_slug "$n")"
@@ -233,6 +245,7 @@ Write the new plan to this same file, because the next /implement is given its p
         echo "re-plan: #$n wrote no new plan to $pp — counted as a failed attempt" >&2
         return 0
       fi
+      _commit_replan "$dir" "$branch" "$pp"
       bash "$STORE" set-phase "$n" plan
       ;;
     run-implement|retry-reimplement)

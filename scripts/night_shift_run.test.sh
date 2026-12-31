@@ -366,6 +366,8 @@ NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" CLAUDE_LOG="$CLOG_RP" ARGS_LOG
 assert_contains "$(cat "$CLOG_RP")" "cwd=$WT args=/plan 61" "(B-replan) retry-replan invokes /plan 61 in the worktree"
 assert_contains "$(cat "$AL")" "$PLAN" "(B-replan) the session is given the path /implement will read"
 assert_contains "$(cat "$AL")" "check-xyz exits 1" "(B-replan) the session is given the failing check"
+assert_eq "$(git -C "$WT" show HEAD:.agents/plans/foo.plan.md)" "revised plan" "(B-replan) the new plan is committed"
+assert_eq "$(git -C "$WT" show --format= --name-only HEAD)" ".agents/plans/foo.plan.md" "(B-replan) nothing else is committed with it"
 assert_eq "$(phase_of "$ST")" "plan" "(B-replan) retry-replan records phase=plan"
 
 # (B-replan-lost) the session wrote its plan elsewhere: not recorded, so the gate still reads red.
@@ -375,6 +377,19 @@ OUT="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_WRITE="$WT/.agents
 assert_eq "$(phase_of "$ST")" "validate" "(B-replan-lost) a renamed plan is not recorded as a re-plan"
 assert_contains "$OUT" "$PLAN" "(B-replan-lost) names the plan that did not change"
 assert_eq "$(git -C "$WT" rev-list --count HEAD)" "2" "(B-replan-lost) nothing committed"
+
+# (B-replan-self) the session committed the plan itself: no second commit, still recorded.
+mkretry b-self
+cat > "$WORK/committing-claude" << EOF
+#!/usr/bin/env bash
+[ "\$1" = "--version" ] && exec "$BIN/claude" --version
+echo "revised plan" > "$PLAN"; git -C "$WT" commit -qam "own commit"
+EOF
+chmod +x "$WORK/committing-claude"
+NIGHT_SHIFT_CLAUDE="$WORK/committing-claude" NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" \
+  bash "$RUN" dispatch retry-replan 61
+assert_eq "$(git -C "$WT" log -1 --format=%s)" "own commit" "(B-replan-self) no second commit"
+assert_eq "$(phase_of "$ST")" "plan" "(B-replan-self) recorded as a re-plan"
 
 # (B-verdict) /validate's text is kept for the retry, and only a retry is given it.
 mkretry b-verdict; AL="$WORK/args-b-verdict"
@@ -578,6 +593,8 @@ replan_line="$(awk -v n="$first_val_ln" 'NR>n && /args=\/plan /{ print; exit }' 
 assert_contains "$replan_line" "/plan" "(C-fail) retry-replan (/plan) fires during ladder"
 after_replan="$(awk '/args=\/plan /{p++; next} p==2 && /args=\//{print; exit}' "$TL_CF")"
 assert_contains "$after_replan" "/implement" "(C-fail) the new plan is implemented before it is validated"
+# the task has no worktree here, so its plan must not be committed on the clone's own branch
+assert_eq "$(git -C "$R" rev-list --count HEAD)" "1" "(C-fail) no commit on the clone's own branch"
 # second run is a pure no-op: claim → noop (ESCALATED=1) → release; no new notify
 OUT_CF2="$(NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$STATE_CF" \
               FAKE_LABELS="ready-for-agent" SIM_STATE="$ST_CF" \
