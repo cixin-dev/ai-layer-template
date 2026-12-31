@@ -50,6 +50,10 @@ SYNC="${NIGHT_SHIFT_SYNC:-1}"
 SYNC_MARK="$NIGHT_SHIFT_STATE_DIR/sync-refused"   # refusal-streak marker (notify once)
 SPAWN_MARK="$NIGHT_SHIFT_STATE_DIR/spawner-refused"   # same, for a missing/stale claude
 
+# _log MSG — one log line, stamped with the local time: cron appends to one file that has no other
+# clock. Output of the executor, between `dispatch:` and `finished:`, is passed through as is.
+_log() { echo "$(date '+%F %T %z') $*"; }
+
 # --- selection seams ---------------------------------------------------------
 
 _candidates_tsv() {
@@ -58,7 +62,7 @@ _candidates_tsv() {
     --state open \
     --json number,labels \
     --jq '.[] | [.number, ([.labels[].name] | join(","))] | @tsv' \
-    || echo "select: gh issue list failed (rc=$?) — queue state unknown, NOT empty" >&2
+    || _log "select: gh issue list failed (rc=$?) — queue state unknown, NOT empty" >&2
 }
 
 _terminal_for() {  # N → exit 0 if already terminal (PR open or escalated)
@@ -124,7 +128,7 @@ _gc_closed_states() {
     case "$n" in ''|*[!0-9]*) continue ;; esac    # only Issue-numbered state files
     state="$("$GH" issue view "$n" --json state --jq .state 2>/dev/null || true)"
     if [ "$state" = "CLOSED" ]; then
-      echo "gc: #$n closed — clearing loop state"
+      _log "gc: #$n closed — clearing loop state"
       bash "$STORE" clear "$n" || true
     fi
   done
@@ -155,14 +159,14 @@ _sync_main() {
   fi
   rm -f "$SYNC_MARK"
   [ "$(git -C "$ROOT" rev-parse HEAD)" = "$before" ] && return 0
-  echo "sync: main ${before:0:7} → $(git -C "$ROOT" rev-parse --short HEAD) — re-exec on the pulled code"
+  _log "sync: main ${before:0:7} → $(git -C "$ROOT" rev-parse --short HEAD) — re-exec on the pulled code"
   return 10
 }
 
 # _sync_refused REASON — loud on every refused pass; notify once per refusal streak (the
 # marker), so a clone stuck for a night pings the operator once, not every 5 minutes.
 _sync_refused() {
-  echo "sync: REFUSED — $1 — no dispatch until the clone can fast-forward main" >&2
+  _log "sync: REFUSED — $1 — no dispatch until the clone can fast-forward main" >&2
   [ -f "$SYNC_MARK" ] && return 0
   mkdir -p "$NIGHT_SHIFT_STATE_DIR" && : > "$SYNC_MARK"
   "$NOTIFY" fail "Night Shift sync refused" "$ROOT: $1 — no dispatch until main can fast-forward" || true
@@ -170,7 +174,7 @@ _sync_refused() {
 
 # _spawner_refused — same contract as _sync_refused: loud every pass, one push per streak.
 _spawner_refused() {
-  echo "spawner: REFUSED — no dispatch until 'night_shift_run.sh check-claude' passes" >&2
+  _log "spawner: REFUSED — no dispatch until 'night_shift_run.sh check-claude' passes" >&2
   [ -f "$SPAWN_MARK" ] && return 0
   mkdir -p "$NIGHT_SHIFT_STATE_DIR" && : > "$SPAWN_MARK"
   "$NOTIFY" fail "Night Shift spawner refused" "$ROOT: claude missing or below the floor — run night_shift_run.sh check-claude" || true
@@ -193,7 +197,7 @@ drain() {
   local dispatched="" t0 outcome
   while :; do
     if _stopped; then
-      echo "kill switch: $STOP_FILE present — stopping"
+      _log "kill switch: $STOP_FILE present — stopping"
       return 0
     fi
     n="$(select_issue "$dispatched")"
@@ -211,7 +215,7 @@ drain() {
       # extra `gh` round the un-excluded select would otherwise cost every poll.
       if [ -n "$dispatched" ]; then
         local stuck; stuck="$(select_issue)"
-        [ -n "$stuck" ] && echo "no progress on #$stuck (still selectable after dispatch) — ending drain pass to back off" >&2
+        [ -n "$stuck" ] && _log "no progress on #$stuck (still selectable after dispatch) — ending drain pass to back off" >&2
       fi
       return 0
     fi
@@ -222,7 +226,7 @@ drain() {
       return 0
     fi
     rm -f "$SPAWN_MARK"
-    echo "dispatch: #$n"
+    _log "dispatch: #$n"
     rc=0; t0=$SECONDS
     "$RUN" "$n" || rc=$?
     dispatched="${dispatched:+$dispatched,}$n"
@@ -231,7 +235,7 @@ drain() {
       3) outcome="capped" ;;             # MAX_ITERS stopped it: neither finished nor failed
       *) outcome="failed" ;;
     esac
-    echo "finished: #$n — $outcome, executor rc=$rc, $((SECONDS - t0))s"
+    _log "finished: #$n — $outcome, executor rc=$rc, $((SECONDS - t0))s"
     [ "$rc" -eq 0 ] && continue
     # Claim never stuck → re-selected next pass; the no-progress path above owns it (#84).
     _still_offered "$n" && continue
@@ -240,27 +244,27 @@ drain() {
     # 3 and 4 are the executor's verdict on this Issue. Anything else came from the session or
     # its environment (login, usage limit, crash) and would strand the next Issue the same way.
     case "$rc" in 3|4) continue ;; esac
-    echo "executor rc=$rc is not a verdict on #$n — ending drain pass before another Issue is claimed" >&2
+    _log "executor rc=$rc is not a verdict on #$n — ending drain pass before another Issue is claimed" >&2
     return 0
   done
 }
 
 loop() {
   _require_serial || return $?
-  trap 'echo "signal received — stopping loop"; exit 0' INT TERM
+  trap '_log "signal received — stopping loop"; exit 0' INT TERM
   polls=0
   while :; do
     if _stopped; then
-      echo "kill switch: $STOP_FILE present — stopping loop"
+      _log "kill switch: $STOP_FILE present — stopping loop"
       return 0
     fi
     drain
     polls=$((polls + 1))
     if [ -n "$MAX_POLLS" ] && [ "$polls" -ge "$MAX_POLLS" ]; then
-      echo "reached MAX_POLLS=$MAX_POLLS — exiting"
+      _log "reached MAX_POLLS=$MAX_POLLS — exiting"
       return 0
     fi
-    echo "idle: sleeping ${POLL_INTERVAL}s before next poll"
+    _log "idle: sleeping ${POLL_INTERVAL}s before next poll"
     "$SLEEP" "$POLL_INTERVAL"
   done
 }
