@@ -49,6 +49,7 @@ NOTIFY="${NIGHT_SHIFT_NOTIFY:-$SCRIPT_DIR/../.claude/hooks/notify.sh}"
 SYNC="${NIGHT_SHIFT_SYNC:-1}"
 SYNC_MARK="$NIGHT_SHIFT_STATE_DIR/sync-refused"   # refusal-streak marker (notify once)
 SPAWN_MARK="$NIGHT_SHIFT_STATE_DIR/spawner-refused"   # same, for a missing/stale claude
+LIMIT_MARK="$NIGHT_SHIFT_STATE_DIR/usage-limit"   # written by the executor: no session before this epoch
 
 # _log MSG — one log line, stamped with the local time: cron appends to one file that has no other
 # clock. Output of the executor, between `dispatch:` and `finished:`, is passed through as is.
@@ -112,6 +113,7 @@ _require_serial() {
 }
 
 _stopped() { [ -f "$STOP_FILE" ]; }
+_limited() { [ -f "$LIMIT_MARK" ] && [ "$(date +%s)" -lt "$(cat "$LIMIT_MARK")" ]; }
 
 # _gc_closed_states — poll-time GC (#97): drop <N>.state for any task whose Issue is
 # CLOSED (the same signal the dashboard uses). Keyed on Issue-CLOSED ONLY: a merged PR
@@ -200,6 +202,10 @@ drain() {
       _log "kill switch: $STOP_FILE present — stopping"
       return 0
     fi
+    if _limited; then
+      _log "usage limit: no session before $(date -d "@$(cat "$LIMIT_MARK")" '+%F %T')"
+      return 0
+    fi
     n="$(select_issue "$dispatched")"
     if [ -z "$n" ]; then
       # No selectable Issue remains that we haven't already dispatched this pass —
@@ -216,6 +222,8 @@ drain() {
       if [ -n "$dispatched" ]; then
         local stuck; stuck="$(select_issue)"
         [ -n "$stuck" ] && _log "no progress on #$stuck (still selectable after dispatch) — ending drain pass to back off" >&2
+      else
+        rm -f "$LIMIT_MARK"   # nothing left to retry, so the next usage limit is a new one
       fi
       return 0
     fi
@@ -234,6 +242,7 @@ drain() {
       0) outcome="ok" ;;
       3) outcome="capped" ;;             # MAX_ITERS stopped it: neither finished nor failed
       7) outcome="blocked" ;;            # the session said why, on the Issue
+      8) outcome="usage limit" ;;        # claim released; the next turn of this loop waits
       *) outcome="failed" ;;
     esac
     _log "finished: #$n — $outcome, executor rc=$rc, $((SECONDS - t0))s"
@@ -243,7 +252,7 @@ drain() {
     # Every later pass skips a claimed Issue, so this is the only point that can report it.
     "$NOTIFY" fail "Night Shift task stuck" "#$n: $outcome (executor rc=$rc) — left $CLAIM_LABEL; triage, then remove the label to re-offer" || true
     # 3 and 4 are the executor's verdict on this Issue. Anything else came from the session or
-    # its environment (login, usage limit, crash) and would strand the next Issue the same way.
+    # its environment (login, network, crash) and would strand the next Issue the same way.
     case "$rc" in 3|4) continue ;; esac
     _log "executor rc=$rc is not a verdict on #$n — ending drain pass before another Issue is claimed" >&2
     return 0

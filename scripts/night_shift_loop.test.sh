@@ -120,6 +120,10 @@ case "$cmd" in
       # ready-and-unclaimed, so select_issue keeps returning it (H1 hot-spin bait).
       exit 4
     fi
+    if [ "${FAKE_RUN_LIMIT_N:-}" = "$n" ]; then   # usage limit: claim released, wait recorded
+      echo $(( $(date +%s) + 600 )) > "$NIGHT_SHIFT_STATE_DIR/usage-limit"
+      exit 8
+    fi
     if [ "${FAKE_RUN_FAIL_N:-}" = "$n" ]; then
       # failure: write claimed marker (executor kept in-progress); no pr-open
       [ -n "${RUN_STATE:-}" ] && : > "${RUN_STATE}/claimed-$n"
@@ -363,6 +367,30 @@ drain_case d8
 assert_contains "$OUT" "dispatch: #62" "(D8) recovered pass dispatches"
 [ -f "$WORK/state-d8/spawner-refused" ] && d8_m=present || d8_m=gone
 assert_eq "$d8_m" "gone" "(D8) recovery clears the refusal marker"
+
+# (D9) usage limit (rc 8) → the pass ends, and no pass starts a session until the wait is over.
+drain_case d9 FAKE_RUN_LIMIT_N=62
+assert_eq "$RC" "0" "(D9) usage limit → drain exits 0"
+assert_contains "$OUT" "finished: #62 — usage limit, executor rc=8" "(D9) its own outcome"
+assert_not_contains "$(cat "$TL")" "run 63" "(D9) next Issue not started against the same limit"
+assert_eq "$(cat "$NL")" "" "(D9) the loop adds no push of its own"
+drain_case d9
+assert_contains "$OUT" "usage limit: no session before" "(D9) a waiting pass says so"
+assert_not_contains "$(cat "$TL")" "run " "(D9) a waiting pass runs nothing"
+echo 1 > "$WORK/state-d9/usage-limit"   # the wait is over
+drain_case d9
+assert_contains "$OUT" "dispatch: #62" "(D9) the Issue is picked up again, no label edited"
+# an empty queue ends the streak, so a limit next week is pushed again
+echo 1 > "$WORK/state-d9/usage-limit"
+echo phase=plan > "$WORK/state-d9/99.state"   # its GC line gives an otherwise silent pass some output
+drain_case d9 FAKE_GH_TSV= FAKE_CLOSED=99
+[ -e "$WORK/state-d9/usage-limit" ] && d9_m=present || d9_m=gone
+assert_eq "$d9_m" "gone" "(D9) nothing left to retry → the old limit is forgotten"
+
+# (D9b) usage limit whose release did not stick → still reported as stuck.
+drain_case d9b FAKE_RUN_FAIL_N=62 FAKE_RUN_RC=8
+assert_contains "$(cat "$NL")" "Night Shift task stuck #62: usage limit" "(D9b) a claim left behind is pushed"
+assert_not_contains "$(cat "$TL")" "run 63" "(D9b) next Issue left unclaimed"
 
 # =============================================================================
 # Slice G — poll-time GC of closed-Issue loop state (drain sweep, #97)

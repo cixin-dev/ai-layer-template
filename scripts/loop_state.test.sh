@@ -132,6 +132,14 @@ rc=0
 bash "$STORE" clear task-p || rc=$?
 assert_eq "$rc" "0" "(p) clear absent task → rc 0 (idempotent)"
 
+# (q) count-red counts a recorded phase once; recording a phase again re-arms it.
+bash "$STORE" set-phase task-q validate
+for _ in 1 2 3; do bash "$STORE" count-red task-q; done
+assert_eq "$(bash "$STORE" get-attempts task-q)" "1" "(q) one red gate read three times → 1"
+bash "$STORE" set-phase task-q implement; bash "$STORE" set-phase task-q validate
+bash "$STORE" count-red task-q
+assert_eq "$(bash "$STORE" get-attempts task-q) $(bash "$STORE" get-phase task-q)" "2 validate" "(q) the next red gate → 2"
+
 # --- summary -------------------------------------------------------------------
 if [ "$FAILURES" -eq 0 ]; then
   echo "All tests passed."

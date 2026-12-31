@@ -27,7 +27,7 @@ cmd="${1:-}"
 task="${2:-}"
 
 if [ -z "$cmd" ] || [ -z "$task" ] && [ "$cmd" != "--help" ]; then
-  printf 'Usage: %s <get-phase|get-attempts|get-escalated|set-phase|set-escalated|incr-attempts|verdict-file|clear> <task> [phase]\n' "$(basename "$0")" >&2
+  printf 'Usage: %s <get-phase|get-attempts|get-escalated|set-phase|set-escalated|incr-attempts|count-red|verdict-file|clear> <task> [phase]\n' "$(basename "$0")" >&2
   exit 2
 fi
 
@@ -53,6 +53,7 @@ case "$cmd" in
       printf 'Usage: %s set-phase <task> <phase>\n' "$(basename "$0")" >&2
       exit 2
     fi
+    _write "$(_file "$task")" counted 0
     _write "$(_file "$task")" phase "$phase"
     ;;
   set-escalated)
@@ -75,9 +76,15 @@ case "$cmd" in
     _write "$(_file "$task")" attempts "$n"
     printf '%s\n' "$n"
     ;;
+  count-red)
+    # incr-attempts, once per recorded phase: until a retry finishes, every run reads the same red gate.
+    [ "$(_read_key "$(_file "$task")" counted)" = "1" ] && exit 0
+    bash "$0" incr-attempts "$task" >/dev/null
+    _write "$(_file "$task")" counted 1
+    ;;
   *)
     printf 'Unknown subcommand: %s\n' "$cmd" >&2
-    printf 'Usage: %s <get-phase|get-attempts|get-escalated|set-phase|set-escalated|incr-attempts|verdict-file|clear> <task> [phase]\n' "$(basename "$0")" >&2
+    printf 'Usage: %s <get-phase|get-attempts|get-escalated|set-phase|set-escalated|incr-attempts|count-red|verdict-file|clear> <task> [phase]\n' "$(basename "$0")" >&2
     exit 2
     ;;
 esac
