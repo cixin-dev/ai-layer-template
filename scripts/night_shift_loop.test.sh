@@ -95,6 +95,7 @@ chmod +x "$BIN/gh"
 # Responds to `snapshot <N>`: emits PR_OPEN and ESCALATED from marker files.
 # On `run <N>` (or bare `<N>`): marks the issue terminal and logs to TIMELINE.
 # FAKE_RUN_FAIL_N — if set, returns exit FAKE_RUN_RC (default 4) for that issue number.
+# FAKE_SNAPSHOT_LAG — if set, `snapshot` writes its second line that many seconds late.
 # FAKE_SPAWNER_BAD — if 1, `check-claude` refuses with rc 5.
 cat > "$BIN/run" << 'RUNEOF'
 #!/usr/bin/env bash
@@ -106,7 +107,9 @@ case "$cmd" in
     pr=0; esc=0
     [ -f "${RUN_STATE:-}/pr-open-$n"  ] && pr=1
     [ -f "${RUN_STATE:-}/escalated-$n" ] && esc=1
-    printf 'PR_OPEN=%s\nESCALATED=%s\n' "$pr" "$esc"
+    printf 'PR_OPEN=%s\n' "$pr"
+    [ -n "${FAKE_SNAPSHOT_LAG:-}" ] && sleep "$FAKE_SNAPSHOT_LAG"
+    printf 'ESCALATED=%s\n' "$esc"
     ;;
   check-claude)
     [ "${FAKE_SPAWNER_BAD:-0}" = "1" ] && exit 5
@@ -210,6 +213,14 @@ got="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
        FAKE_GH_TSV="$(printf '62\tready-for-agent\n63\tready-for-agent')" \
        bash "$LOOP" select 2>&1)"
 assert_eq "$got" "63" "(S3b) ESCALATED=1 issue excluded; next candidate selected"
+
+# (S3c) the match does not depend on how fast `snapshot` writes: its second line comes after the
+# matching one, late enough that a reader which quits at the match is gone (#139).
+got="$(NIGHT_SHIFT_GH="$BIN/gh" NIGHT_SHIFT_RUN="$BIN/run" \
+       RUN_STATE="$RS3a" NIGHT_SHIFT_STATE_DIR="$ST3a" FAKE_SNAPSHOT_LAG=0.5 \
+       FAKE_GH_TSV="$(printf '62\tready-for-agent\n63\tready-for-agent')" \
+       bash "$LOOP" select 2>&1)"
+assert_eq "$got" "63" "(S3c) PR_OPEN=1 issue excluded when snapshot is still writing"
 
 # (S4) empty ready set → empty output.
 ST4="$WORK/state-s4"; mkdir -p "$ST4"
