@@ -77,6 +77,39 @@ def check_env_file(tool_name: str, tool_input: dict) -> str | None:
     return None
 
 
+# Split a command line into its simple commands, so a pattern's `.*` can only reach the
+# options of the command it names — `rmdir a && git fetch --prune` is not `rmdir --p…`.
+# It cuts only outside every quote, backtick and `$(…)`: an uncut piece can only deny too
+# much, a wrong cut would miss a real delete. Quote state restarts on each line, as `.*`
+# does, so an apostrophe in a comment or heredoc cannot disturb the lines after it.
+_SHELL_TOKEN = re.compile(
+    r"\\[\s\S]"                 # escaped character: find … \; -delete
+    r"|[<>][&|]|&>"             # redirection: 2>&1, >|file, &>file
+    r"|[;&|]+"                  # operator that ends a command
+    r"|\$\(|[\n'\"`()]"
+)
+_CLOSER = {"'": "'", '"': '"', "`": "`", "$(": ")", "(": ")"}
+
+
+def _simple_commands(command: str) -> list[str]:
+    """Split at unquoted ; & && | ||. Each piece keeps its leading operator, for `| sh`."""
+    cuts: list[int] = []
+    closers: list[str] = []     # what must still close, innermost last
+    for m in _SHELL_TOKEN.finditer(command):
+        tok, inside = m[0], closers[-1] if closers else ""
+        if tok == "\n":
+            closers.clear()
+        elif inside and (tok == inside or (inside == "'" and tok == "\\'")):
+            closers.pop()
+        elif inside == "'" or (inside == '"' and tok not in ("$(", "`")):
+            continue            # an ordinary character here
+        elif tok in _CLOSER and (inside or tok != "("):
+            closers.append(_CLOSER[tok])    # a top-level ( … ) still holds separate commands
+        elif not inside and tok[0] in ";&|" and tok != "&>":
+            cuts.append(m.start())
+    return [command[a:b] for a, b in zip([0, *cuts], [*cuts, None])]
+
+
 RECURSIVE_DELETE_PATTERNS = [
     r"\brm\s+(-\S*[rR]\S*|-\S*[fF]\S*[rR]\S*)\s",   # rm -r, rm -rf, rm -fr, rm -Rf, etc.
     r"\brmdir\b.*[\s\"'](-[a-zA-Z]*p|--p)",            # rmdir -p/--parents removes the ancestor chain
@@ -92,8 +125,9 @@ def check_recursive_delete(tool_name: str, tool_input: dict) -> str | None:
     command = tool_input.get("command", "")
     if not isinstance(command, str):
         return None
+    parts = _simple_commands(command)
     for pattern in RECURSIVE_DELETE_PATTERNS:
-        if re.search(pattern, command):
+        if any(re.search(pattern, part) for part in parts):
             return (
                 f"Blocked: recursive delete detected in command: {command!r}. "
                 "Run recursive deletes manually (e.g. `! rm -rf …`) so a human is in the loop."
@@ -115,8 +149,9 @@ def check_opaque_exec(tool_name: str, tool_input: dict) -> str | None:
     command = tool_input.get("command", "")
     if not isinstance(command, str):
         return None
+    parts = _simple_commands(command)
     for pattern in OPAQUE_EXEC_PATTERNS:
-        if re.search(pattern, command):
+        if any(re.search(pattern, part) for part in parts):
             return (
                 f"Blocked: untrusted opaque code execution detected in command: {command!r}. "
                 "If this is a code SEARCH (grep/rg/sed/awk) and the exec-looking bytes the guard "

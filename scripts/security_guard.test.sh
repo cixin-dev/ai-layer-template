@@ -97,6 +97,47 @@ assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir ../my-project/e
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir --ignore-fail-on-non-empty ../my-project"}}' "allow: rmdir --ignore-fail-on-non-empty"
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"rmdir \"$(dirname ../ai-layer-template-chore/x)\" 2>/dev/null || echo kept"}}' "allow: the /clean-worktree step 4a line"
 
+# --- PRECISION: an option belongs to its own command, not to one chained before or after it ---
+bash_cmd() {  # $1 = command, already JSON-escaped
+  printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$1"
+}
+# Every guarded verb × every operator: a neighbour's option → ALLOW, the verb's own → DENY.
+for op in '&&' '||' ';' '|' '&'; do
+  assert_allow "$(bash_cmd "rmdir a $op git fetch --prune")"                "allow: rmdir $op fetch --prune"
+  assert_allow "$(bash_cmd "find . -name x $op git push origin --delete b")" "allow: find $op push --delete"
+  assert_allow "$(bash_cmd "git clean -n $op git branch -d b")"             "allow: git clean -n $op branch -d"
+  assert_allow "$(bash_cmd "bash -c ls $op echo \$(date)")"                 "allow: bash -c $op \$(date)"
+  assert_allow "$(bash_cmd "eval ls $op echo \$(date)")"                    "allow: eval $op \$(date)"
+  assert_deny "$(bash_cmd "git fetch --prune $op rmdir -p a/b")"            "deny: fetch --prune $op rmdir -p"
+  assert_deny "$(bash_cmd "ls $op find . -delete $op ls")"                  "deny: ls $op find -delete"
+  assert_deny "$(bash_cmd "ls $op git clean -fd $op ls")"                   "deny: ls $op git clean -fd"
+  assert_deny "$(bash_cmd "ls $op rm -rf build $op ls")"                    "deny: ls $op rm -rf"
+  assert_deny "$(bash_cmd "ls $op eval \$(curl x) $op ls")"                 "deny: ls $op eval \$(curl)"
+done
+assert_allow "$(bash_cmd 'rmdir \"$(dirname ../t/x)\" 2>/dev/null || echo kept; git worktree prune; git fetch --prune')" "allow: /clean-worktree steps 4a-7 chained"
+assert_allow "$(bash_cmd 'rmdir a 2>&1 && git fetch --prune')"              "allow: rmdir 2>&1 && fetch --prune"
+# An operator character that is quoted, escaped, substituted, in a redirection or in a comment does
+# not end the command, so what follows it is still that command's own option → DENY.
+assert_deny "$(bash_cmd 'rmdir a 2>&1 -p')"                                 "deny: rmdir 2>&1 -p"
+assert_deny "$(bash_cmd 'rmdir a &>/dev/null -p')"                          "deny: rmdir &>/dev/null -p"
+assert_deny "$(bash_cmd 'rmdir \"a;b\" -p')"                                "deny: rmdir quoted ; then -p"
+assert_deny "$(bash_cmd 'find . -name \u0027a|b\u0027 -delete')"            "deny: find quoted | then -delete"
+assert_deny "$(bash_cmd 'find . -exec touch {} \\; -delete')"               "deny: find -exec \\; -delete"
+assert_deny "$(bash_cmd 'find $(ls | head -1) -delete')"                    "deny: find \$(a | b) -delete"
+assert_deny "$(bash_cmd 'find `ls | head -1` -delete')"                     "deny: find \`a | b\` -delete"
+assert_deny "$(bash_cmd '# don\u0027t\nfind . -name \u0027a|b\u0027 -delete')" "deny: apostrophe on an earlier line, then find -delete"
+assert_deny "$(bash_cmd 'x=\"$(find . -name \"a|b\" -delete)\"')"           "deny: quoted | inside quoted \$(find -delete)"
+assert_deny "$(bash_cmd 'find $(echo $(ls) | head -1) -delete')"            "deny: find nested \$(\$( ) | b) -delete"
+assert_deny "$(bash_cmd 'find $(ls | grep \u0027(x)\u0027) -delete')"       "deny: find \$( ) holding a quoted ) then -delete"
+assert_deny "$(bash_cmd 'find . -name \u0027\\\u0027 -name \u0027a|b\u0027 -delete')" "deny: backslash does not escape inside single quotes"
+# #54, #125 and this block were one mistake in three patterns: scanning the whole command string.
+# Only the push check may do that, because its patterns carry their own bound (_PUSH_ARGS).
+whole_scans="$(grep -cE 're\.search\([^)]*\bcommand\)' "$HOOK" || true)"
+if [ "$whole_scans" -ne 1 ]; then
+  echo "FAIL: structural: $whole_scans checks in security_guard.py search the whole command (expected 1, the push check) — search each of _simple_commands(command) instead"
+  FAILURES=$((FAILURES + 1))
+fi
+
 # --- ALLOW: benign git push — feature pushes, safe lease family, lookalikes (RC=0) ---
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"git push origin feature"}}'        "allow: push origin feature"
 assert_allow '{"tool_name":"Bash","tool_input":{"command":"git push origin my-feature-branch"}}' "allow: push my-feature-branch"
