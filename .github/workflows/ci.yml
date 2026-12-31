@@ -28,3 +28,6 @@ jobs:
           bash scripts/night_shift_run.test.sh
           bash scripts/night_shift_retry.test.sh
           bash scripts/night_shift_loop.test.sh
+          bash scripts/worktree_path.test.sh
+          bash scripts/command_args_check.test.sh
+          bash scripts/command_args_check.sh

@@ -28,12 +28,22 @@ branch refs/heads/feat/57-night-shift-loop-state
 EOF
 )"
 
+# /clean-worktree inlines its own lookup, because it runs in repos without this script. Hold that
+# copy to the same cases, as `/clean-worktree 121` renders it: Claude Code turns $0 into 121.
+INLINE="$(sed -n 's/^ *git worktree list --porcelain | //p' "$SCRIPT_DIR/../.claude/commands/clean-worktree.md")"
+INLINE="${INLINE//\$0/121}"
+
 # check <expected-path> <branch> <description>
 check() {
   local expected="$1" branch="$2" desc="$3" output
   output="$(printf '%s\n' "$PORCELAIN" | bash "$RESOLVE" "$branch")"
   if [ "$output" != "$expected" ]; then
     echo "FAIL: $desc (expected '$expected', got '$output')"
+    FAILURES=$((FAILURES + 1))
+  fi
+  output="$(printf '%s\n' "$PORCELAIN" | bash -c "${INLINE//\{branch\}/$branch}")"
+  if [ "$output" != "$expected" ]; then
+    echo "FAIL: /clean-worktree lookup: $desc (expected '$expected', got '$output')"
     FAILURES=$((FAILURES + 1))
   fi
 }
