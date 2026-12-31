@@ -123,23 +123,24 @@ distinct ids (G10).
 No branch pushed (`git ls-remote` empty), no PR opened or merged, no permission or guard file
 changed. The clone's `main` stayed at `88e181f`.
 
-## Findings (candidate follow-up Issues)
+## Findings (follow-up Issues #128–#131)
 
-1. **A by-hand drive acts on whatever repo the shell is in.** `night_shift_run.sh` pins git to
+1. **A by-hand drive acts on whatever repo the shell is in (#128).** `night_shift_run.sh` pins git to
    `ROOT` but its `gh` calls take the repo from the current directory. My first launch ran outside
    any repo and stopped safely (rc 6, nothing claimed). The thin-executor runbook §4 launch has no
    `cd` either. From *another* GitHub repo it would act on that repo's Issue of the same number
-   (read from the code, not tried). The cron wrapper is unaffected: it does `cd`.
-2. **Nothing makes a re-plan reuse the plan filename.** The executor takes the plan path from the
+   (tested after the run: from a repo whose origin is `cli/cli`, `gh` resolved `cli/cli`). The cron wrapper is unaffected: it does `cd`.
+2. **Nothing makes a re-plan reuse the plan filename (#129).** The executor takes the plan path from the
    branch name, and `.claude/commands/plan.md` says only `{kebab-case-name}`. It held here because
    session 1 wrote a "same path" rule into the plan. Without it a renamed re-plan would be ignored
    and `/implement` would get the old plan.
-3. **A failed `/validate` leaves no record.** The three validate sessions made no commit and wrote
+3. **A failed `/validate` leaves no record the retry reads (#130).** The three validate sessions made no commit and wrote
    no file, and the retry `/implement` receives only the plan path. Here the report already said
    the E2E check failed. A failure that only `/validate` sees would not reach the retry, which
    would have to rediscover it. The escalation message names no cause either.
-4. **A re-planned plan can stay uncommitted.** `/implement` skips committing a plan that is already
+4. **A re-planned plan can stay uncommitted (#131).** `/implement` skips committing a plan that is already
    tracked. Session 6 noticed and added a task to commit it; no rule requires that.
+   Tested after the run in a throwaway repo: the archive commit then carries the old plan.
 
 Operational note: `check-claude` passes until a sign-in actually expires. A plain `claude -p` run
 on this host warned that the sign-in ends between 2027-01-01 and 2027-01-04.
