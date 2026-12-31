@@ -38,7 +38,8 @@ bash "$NS_CLONE/scripts/night_shift_loop.sh" select
 ```
 
 Prints the Issue number the loop would grab next. Nothing is dispatched. If the output is
-empty, the queue is empty — nothing will run.
+empty, the queue is empty — nothing will run. A `gh issue list failed` line means the queue
+could not be read, not that it is empty.
 
 **Grounding evidence (dry-run against known-good AND known-bad, zero credit):**
 
@@ -144,10 +145,13 @@ touch "$NS_STATE/stop"
 rm "$NS_STATE/stop"
 ```
 
-**Immediate stop** (signal):
+**Immediate stop** (signal the process group, so the running `claude -p` gets it too):
 ```bash
-kill -TERM <loop-pid>     # or Ctrl-C — the loop traps INT/TERM and exits cleanly
+kill -TERM -- "-$(ps -o pgid= -p <loop-pid> | tr -d ' ')"
 ```
+TERM to `<loop-pid>` alone does not stop the phase in flight: `loop` waits for it to finish, and
+a cron `drain` exits but leaves it running. The interrupted Issue keeps `in-progress`; remove
+the label to re-offer it.
 
 **Grounding evidence:**
 
@@ -168,6 +172,48 @@ OUT2="$(NIGHT_SHIFT_SYNC=0 NIGHT_SHIFT_GH="$PROBEDIR/gh-empty" NIGHT_SHIFT_RUN="
         NIGHT_SHIFT_MAX_POLLS=1 NIGHT_SHIFT_SLEEP=true \
         bash scripts/night_shift_loop.sh loop 2>&1)"
 # → observed: rc=0, output contains "reached MAX_POLLS=1" (not "kill switch")  ✓
+```
+
+**Grounding evidence — immediate stop, and §9's `pgrep` check** (real loop, fake executor, zero
+credit; uses `$PROBEDIR` from §3):
+
+```bash
+# A slow fake executor marks start and finish, so a phase that outlives the signal shows up.
+cat > "$PROBEDIR/run-slow" << 'EOF'
+#!/usr/bin/env bash
+case "$1" in snapshot) printf 'PR_OPEN=0\nESCALATED=0\n'; exit 0 ;; check-claude) exit 0 ;; esac
+echo started >> "$MARK"; sleep 5; echo finished >> "$MARK"
+EOF
+chmod +x "$PROBEDIR/run-slow"
+
+stop_probe() {  # loop|drain group|pid — signal it mid-phase, then report what survived
+  local p rc=0 before after; export MARK="$PROBEDIR/mark-$1-$2"; : > "$MARK"
+  set -m        # its own process group, as an interactive shell or cron gives it
+  NIGHT_SHIFT_SYNC=0 NIGHT_SHIFT_NOTIFY=true NIGHT_SHIFT_SLEEP=true NIGHT_SHIFT_MAX_POLLS=1 \
+    NIGHT_SHIFT_GH="$PROBEDIR/gh-good" NIGHT_SHIFT_RUN="$PROBEDIR/run-slow" \
+    NIGHT_SHIFT_STATE_DIR="$(mktemp -d)" bash scripts/night_shift_loop.sh "$1" >/dev/null 2>&1 &
+  p=$!; set +m; sleep 2
+  before="$(pgrep -af 'night_shift_loop|claude -p' | grep -c "^$p ")"
+  case "$2" in
+    group) kill -TERM -- "-$(ps -o pgid= -p "$p" | tr -d ' ')" ;;
+    pid)   kill -TERM "$p" ;;
+  esac
+  wait "$p" 2>/dev/null || rc=$?; sleep 5
+  after="$(pgrep -af 'night_shift_loop|claude -p' | grep -c "^$p ")"
+  echo "$1 $2: rc=$rc phase=$(paste -sd, "$MARK") pgrep=$before->$after"
+}
+
+# known-good: signal the group → the phase never finishes
+stop_probe loop group
+# → observed: loop group: rc=0 phase=started pgrep=1->0  ✓
+stop_probe drain group
+# → observed: drain group: rc=143 phase=started pgrep=1->0  ✓
+
+# known-bad: signal the pid alone → the phase runs on to the end
+stop_probe loop pid
+# → observed: loop pid: rc=0 phase=started,finished pgrep=1->0  ✓
+stop_probe drain pid
+# → observed: drain pid: rc=143 phase=started,finished pgrep=1->0  ✓
 ```
 
 ---
@@ -191,14 +237,18 @@ pgrep -af 'claude -p'
 
 The loop idles (polling every `POLL_INTERVAL` seconds) when the queue is empty. It never spins:
 
-- **Stuck task** (executor left `in-progress`): `select_issue` skips it. Un-stick by human
+- **Stuck task** (executor left `in-progress`): one `Night Shift task stuck` push, then
+  `select_issue` skips it. If the executor's rc is not 3 or 4, the pass also ends there, so a
+  dead login or usage limit strands one Issue per poll, not the whole queue. Un-stick by human
   triage — fix the underlying issue, then `gh issue edit N --remove-label in-progress` to
   re-offer it.
 - **Escalated task** (carries the `ESCALATED` marker + no `in-progress`, no open PR): also
   excluded by the terminal check. Clear via `loop_state.sh` + relabel `ready-for-agent` to
   re-try after human intervention.
-- **Runaway cap** (executor exited rc 3): same as stuck — Issue keeps `in-progress`, loop
-  skips it indefinitely.
+- **Runaway cap** (executor exited rc 3): same as stuck, logged and pushed as `capped` — Issue
+  keeps `in-progress`, loop skips it indefinitely.
+- **Spawner refused** (`spawner: REFUSED` in the log, one push per streak): `claude` is missing
+  or below the floor. Nothing is claimed; the next tick after `check-claude` passes resumes.
 - **Sync refused** (`sync: REFUSED` in the log, one push per streak): the whole queue waits —
   a clone that cannot fast-forward `main` never dispatches (§4 Self-sync). Put the clone back on
   a clean `main` that fast-forwards; the next tick syncs and resumes.
@@ -233,6 +283,6 @@ RC=0; OUT="$(NIGHT_SHIFT_SYNC=0 NIGHT_SHIFT_CONCURRENCY=1 NIGHT_SHIFT_MAX_POLLS=
 The dedicated clone can stay for reuse. When done for a session:
 
 1. Engage the kill switch: `touch "$NS_CLONE/.night-shift/stop"`
-2. Wait for any in-flight task to finish (or send SIGTERM for immediate stop).
-3. Confirm stopped: `pgrep -af 'night_shift_loop\|claude -p'` should be empty.
+2. Wait for any in-flight task to finish (or signal the process group, §5 Immediate stop).
+3. Confirm stopped: `pgrep -af 'night_shift_loop|claude -p'` should be empty (grounded in §5).
 4. Optionally clear the stop file for next session: `rm "$NS_CLONE/.night-shift/stop"`
