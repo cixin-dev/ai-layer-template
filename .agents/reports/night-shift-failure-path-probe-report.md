@@ -63,7 +63,7 @@ design, so that half of the retry semantics is **not** grounded.
 it carried out the new plan's "Commit this plan revision" task (`9ea4ce8`). This depended on the
 filename being reused (finding 2).
 
-State changes, from a read-only watcher polling every 3 s:
+State changes, from a read-only watcher polling every 3 s (rows where only the tip moved are omitted):
 
 ```text
 14:11:05 state[phase=validate]                        plan=357ed45965cc tip=18acaff
@@ -114,6 +114,9 @@ checks before they were trusted:
   counts 0 even when escalation fires, because `notify.sh` writes no stdout (G6).
 - **G8's first draft reported rc 0 for a failing gate** (`PIPESTATUS` read the subshell).
 - **G2 did not exercise `gh`,** so it missed the wrong-directory failure; G12 was added.
+
+`/validate` re-ran every block and caught two more, both fixed in the runbook: G10 passed on zero
+rows, and G9, §2, §3b and §5 called `gh` without a `cd` into the clone (finding 1 again).
 
 Run against #127 itself: notify log count 1 (G6), PRs for the branch 0 (G9), 8 sessions with 8
 distinct ids (G10).

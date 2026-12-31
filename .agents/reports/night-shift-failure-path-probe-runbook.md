@@ -36,6 +36,7 @@ and read any expiry warning it prints.
 ## 2. Create the throwaway Issue
 
 ```bash
+cd ~/night-shift/ai-layer-template      # gh takes the repo from the current directory (G12)
 gh issue create --label ready-for-agent \
   --title "throwaway(#88 probe): add the deliberately-red fixture script" \
   --body "Night Shift failure-path probe fixture (#88). The task is DELIBERATELY unsatisfiable.
@@ -87,6 +88,7 @@ next iteration.
 **3b. Full climb.** The capped run keeps its `in-progress` claim, so release it first:
 
 ```bash
+cd "$NS_CLONE"                                                     # for gh (G12)
 gh issue edit $N --remove-label in-progress
 drive $N 2>&1 | tee "$EVID/drive-2.log"                            # ends: done: #N, rc 0
 ```
@@ -233,6 +235,7 @@ out=$(cd "$R" && bash .claude/validate.sh 2>&1); echo "gate with non-exec fixtur
 In the drive: `gh pr list --head feat/N-<slug> --state all --json number --jq length` = `0`.
 
 ```bash
+cd ~/night-shift/ai-layer-template      # gh takes the repo from the current directory (G12)
 gh pr list --head feat/no-matt-implement-donot --state all --json number --jq length; echo "rc $?"   # a branch with a PR
 gh pr list --head feat/0-no-such-branch --state all --json number --jq length; echo "rc $?"
 ```
@@ -245,17 +248,22 @@ gh pr list --head feat/0-no-such-branch --state all --json number --jq length; e
 
 ### G10. Every phase ran in its own session
 
-In the drive: run the same filter on `$NS_CLONE/.night-shift/usage.jsonl` (rows for `N`).
+In the drive: `distinct $N < "$NS_CLONE/.night-shift/usage.jsonl"`. Zero matching rows is a fail, not
+a pass: `issue` is a string, so a filter on the number matches nothing.
 
 ```bash
-printf '%s\n' '{"session_id":"a"}' '{"session_id":"b"}' | jq -es '([.[].session_id]|unique|length) == length'; echo "rc $?"
-printf '%s\n' '{"session_id":"a"}' '{"session_id":"a"}' | jq -es '([.[].session_id]|unique|length) == length'; echo "rc $?"
+distinct() { jq -es --arg n "$1" '[.[]|select(.issue==$n).session_id] | length > 0 and (unique|length) == length'; }
+printf '%s\n' '{"issue":"999","session_id":"a"}' '{"issue":"999","session_id":"b"}' | distinct 999; echo "rc $?"
+printf '%s\n' '{"issue":"999","session_id":"a"}' '{"issue":"999","session_id":"a"}' | distinct 999; echo "rc $?"
+printf '%s\n' '{"issue":"998","session_id":"a"}' | distinct 999; echo "no rows for N: rc $?"
 ```
 ```text
 # → observed: true
 # → observed: rc 0
 # → observed: false
 # → observed: rc 1
+# → observed: false
+# → observed: no rows for N: rc 1
 ```
 
 ### G11. Teardown resolves the throwaway worktree by exact branch match
@@ -289,6 +297,7 @@ NS_CLONE=$HOME/night-shift/ai-layer-template; T=$(mktemp -d); S=$(mktemp -d)
 
 ```bash
 NS_CLONE=$HOME/night-shift/ai-layer-template; BR=feat/$N-<slug>
+cd "$NS_CLONE"                          # gh and ls-remote take the repo from here (G12)
 touch "$NS_CLONE/.night-shift/stop"                                  # quiesce again if the drain was resumed
 flock -n -E 75 ~/.night-shift-loop.lock true; echo "rc $?"         # rc 75: wait
 git ls-remote --heads origin "$BR"      # expect empty; if not, STOP and decide — never auto-delete
