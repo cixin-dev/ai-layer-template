@@ -165,12 +165,15 @@ on this host warned that the sign-in ends between 2027-01-01 and 2027-01-04.
 | The fixture had to be `100755`, which the plan did not ask for | The exec-bit gate postdates the plan; a `100644` fixture reddens the gate for the wrong reason |
 | Plan's claim "the loop does not sync `main`" is out of date | Drain syncs since PR #115, but not while stopped or for a by-hand drive; the FF step still applies |
 | Expected noise did not occur | The courtesy comment posted (3 comments; `gh issue comment` is now allowed); the clone was level with origin |
-| Teardown paths use `--force` on the throwaway worktree | Sessions can leave it dirty |
 
 No tests were added: this is an operator-run probe with no code change.
 
 ## Teardown
 
-Pending operator confirmation. Until then: #127 open, its worktree and local branch in the clone,
-`.night-shift/127.state`, and the `stop` sentinel (the drain is paused). Raw logs and session
-transcripts are host-local in `~/night-shift/probe88-evidence/`.
+Done 2026-12-31 after operator confirmation: #127 closed; its worktree (clean, so no `--force`),
+local branch (tip `99cd979`) and `127.state` removed; the drain resumed. No remote branch or PR
+existed. The clone's `main` is unchanged at `88e181f`, and `select` returns nothing.
+`.night-shift/usage.jsonl` keeps the 8 session rows.
+
+Raw logs, session transcripts, both plan versions, the final state file and a git bundle of the
+throwaway branch are host-local in `~/night-shift/probe88-evidence/`.
