@@ -339,6 +339,13 @@ assert_contains "$OUT" "is not a verdict on #62" "(D6) reason for ending the pas
 assert_eq "$(wc -l < "$NL" | tr -d ' ')" "1" "(D6) exactly one push"
 assert_not_contains "$(cat "$TL")" "run 63" "(D6) next Issue left unclaimed"
 
+# (D6b) blocked session (rc 7) → its own outcome in the push; the pass ends like any session failure,
+# because what blocks one session (a dirty main) would block the next Issue's too.
+drain_case d6b FAKE_RUN_FAIL_N=62 FAKE_RUN_RC=7
+assert_eq "$RC" "0" "(D6b) blocked → drain exits 0"
+assert_contains "$(cat "$NL")" "Night Shift task stuck #62: blocked" "(D6b) pushed as blocked"
+assert_not_contains "$(cat "$TL")" "run 63" "(D6b) next Issue left unclaimed"
+
 # (D7) failure whose claim never stuck → no push (it would repeat every poll), queue goes on.
 drain_case d7 FAKE_RUN_FAIL_NOCLAIM_N=62
 assert_eq "$(cat "$NL")" "" "(D7) unclaimed failure is not pushed"

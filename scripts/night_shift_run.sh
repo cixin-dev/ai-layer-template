@@ -17,6 +17,7 @@
 #   night_shift_run.sh snapshot <N>            # print the decider env snapshot
 #   night_shift_run.sh resolve-slug <N>        # print the resolved plan slug
 #   night_shift_run.sh dispatch <decision> <N> # perform one decision's action
+#   night_shift_run.sh report <N> <text>       # a phase session says it cannot finish (rc 7)
 #
 # Externals are dependency-injected (so the seams test offline):
 #   NIGHT_SHIFT_CLAUDE  (default: ~/.claude/local/claude if present, else claude)  phase-session spawner
@@ -167,17 +168,40 @@ check_claude() {  # what the script will exec, whether it clears the floor, and 
 # The executor adds NO push/PR/notify of its own — /validate Phase 5 owns those.
 claude_run() {  # dir cmd N [note for the session]
   _claude_path_ver >/dev/null
-  local out rc=0 t0=$SECONDS
+  local out why rc=0 t0=$SECONDS blocked="$NIGHT_SHIFT_STATE_DIR/$3.blocked"
   # The PR is the human gate, so deny the usual merge command. Not a full boundary: `gh -R … pr
   # merge` and `gh api` still get through.
-  local args=(-p "$2" --output-format json --disallowedTools "Bash(gh pr merge *)")
-  [ -n "${4:-}" ] && args+=(--append-system-prompt "$4")
+  local args=(-p "$2" --output-format json --disallowedTools "Bash(gh pr merge *)"
+              --allowedTools "Bash($SCRIPT_DIR/night_shift_run.sh report *)"
+              --append-system-prompt "$(_unattended_note "$3")${4:+$'\n\n'$4}")
+  rm -f "$blocked"   # only this session's report counts
   out="$(cd "$1" && "$CLAUDE" "${args[@]}" < /dev/null)" || rc=$?
   jq -r '.earlier_results[]?, .result // empty' <<< "$out" 2>/dev/null || printf '%s\n' "$out"
   _log_usage "$3" "${2%% *}" "$rc" "$((SECONDS - t0))" "$out"
   # Do not rely on the exit code alone: a failed session can also say so only in its result.
   [ "$rc" -eq 0 ] && jq -e '.is_error == true' <<< "$out" >/dev/null 2>&1 && rc=1
+  # Blocked → non-zero, so dispatch stops before it records the phase: a blocked /validate must not
+  # read as a red gate. Not rc 4: what blocks one session (a dirty main) would block the next Issue's.
+  if [ -f "$blocked" ]; then
+    why="$(cat "$blocked")"; rm -f "$blocked"; rc=7
+    echo "blocked: #$3 at ${2%% *} — $why" >&2
+    "$GH" issue comment "$3" --body "Night Shift stopped at ${2%% *}: $why" >/dev/null \
+      || echo "blocked: the reason could not be posted on #$3" >&2
+  fi
   return "$rc"
+}
+
+# The one way out for a phase that cannot be finished: nobody answers a headless session. The last
+# sentence keeps red gates on the retry ladder: without it, a real /validate reported a plan that
+# contradicts itself as blocked, and the re-plan that could fix it never ran.
+_unattended_note() {  # N
+  printf '%s' "This session runs unattended and nobody will answer during it. If the task or its environment is broken so that this phase cannot be finished, including where a step says to stop or to ask the user, run this once and end your turn: $SCRIPT_DIR/night_shift_run.sh report $1 \"<what is broken, in one sentence>\". The text is posted on the GitHub Issue: never include a secret value or file contents. A failing check or a red gate is never this case, whatever its cause: finish the phase and list what fails, because the Night Shift retries it."
+}
+report_blocked() {  # N text → picked up by claude_run when the session ends
+  case "$1" in *[!0-9]*) usage; exit 2 ;; esac
+  mkdir -p "$NIGHT_SHIFT_STATE_DIR"
+  printf '%s\n' "$2" > "$NIGHT_SHIFT_STATE_DIR/$1.blocked"
+  echo "Recorded. Nobody will answer during this run, so end your turn."
 }
 
 # One line per session: phase, time, cost, tokens. `modelUsage` counts sub-agents; `usage` does not.
@@ -362,7 +386,7 @@ run() {
 }
 
 usage() {
-  echo "usage: $(basename "$0") <issue-number>|run <N>|snapshot <N>|resolve-slug <N>|dispatch <decision> <N>|check-claude" >&2
+  echo "usage: $(basename "$0") <issue-number>|run <N>|snapshot <N>|resolve-slug <N>|dispatch <decision> <N>|report <N> <text>|check-claude" >&2
 }
 
 # --- subcommand entry --------------------------------------------------------
@@ -373,6 +397,7 @@ main() {
     snapshot)     gather_snapshot "${2:?usage: snapshot <N>}" ;;
     dispatch)     dispatch "${2:?usage: dispatch <decision> <N>}" "${3:?usage: dispatch <decision> <N>}" ;;
     run)          run "${2:?usage: run <N>}" ;;
+    report)       report_blocked "${2:?usage: report <N> <text>}" "${3:?usage: report <N> <text>}" ;;
     check-claude) check_claude ;;
     ''|-h|--help) usage ;;
     *)
