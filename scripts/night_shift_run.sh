@@ -177,6 +177,9 @@ claude_run() {  # dir cmd N [note for the session]
   local args=(-p "$2" --output-format json --disallowedTools "Bash(gh pr merge *)"
               --allowedTools "Bash($SCRIPT_DIR/night_shift_run.sh report *)"
               --append-system-prompt "$(_unattended_note "$3")${4:+$'\n\n'$4}")
+  # Pinned so the operator's /model default does not move the later phases. /plan takes its model
+  # from the frontmatter of .claude/commands/plan.md.
+  case "$2" in "/plan "*) ;; *) args+=(--model sonnet) ;; esac
   rm -f "$blocked"   # only this session's report counts
   out="$(cd "$1" && "$CLAUDE" "${args[@]}" < /dev/null)" || rc=$?
   jq -r '.earlier_results[]?, .result // empty' <<< "$out" 2>/dev/null || printf '%s\n' "$out"
