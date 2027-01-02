@@ -462,6 +462,18 @@ AL="$WORK/args-b7"
 NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b7" ARGS_LOG="$AL" bash "$RUN" dispatch run-plan 61
 assert_contains "$(cat "$AL")" "Bash(gh pr merge *)" "(B7) merge denied on the command line"
 
+# (B9) implement and validate are pinned to sonnet; /plan keeps the model in its frontmatter.
+assert_not_contains "$(cat "$AL")" "--model" "(B9) run-plan passes no --model"
+R="$(mktemp -d "$WORK/disp-model.XXXXXX")"
+mkdir -p "$R/.agents/plans"
+printf '| Issue | #61 |\n' > "$R/.agents/plans/foo.plan.md"
+for decision in run-implement retry-reimplement run-validate open-pr; do
+  AL="$WORK/args-b9-$decision"
+  NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$WORK/state-b9-$decision" ARGS_LOG="$AL" \
+    bash "$RUN" dispatch "$decision" 61 >/dev/null
+  assert_contains "$(tr '\n' ' ' < "$AL")" "--model sonnet " "(B9) $decision runs on sonnet"
+done
+
 # (B8) is_error with rc 0 is a failed session: non-zero, and the phase is not recorded.
 ST="$WORK/state-b8"; RC=0
 NIGHT_SHIFT_ROOT="$R" NIGHT_SHIFT_STATE_DIR="$ST" FAKE_JSON='{"result":"limit reached","is_error":true}' \
